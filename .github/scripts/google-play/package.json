@@ -1,0 +1,8 @@
+{
+  "name": "unusual-stickers-google-play",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "google-auth-library": "11.3.4"
+  }
+}

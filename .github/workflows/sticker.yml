@@ -4,17 +4,26 @@ on:
   push:
     paths:
       - "sticker/**"
+      - ".github/scripts/google-play/**"
       - ".github/workflows/sticker.yml"
       - "settings.gradle.kts"
       - "build.gradle.kts"
   workflow_dispatch:
 
-permissions:
-  contents: write
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
+      release_tag: ${{ steps.release.outputs.tag }}
+      merged_pr: ${{ steps.merge.outputs.number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -24,6 +33,13 @@ jobs:
           java-version: 17
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Definir versionCode
+        id: version
+        run: |
+          code=$((1000 + GITHUB_RUN_NUMBER))
+          echo "STICKER_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: ./gradlew --no-daemon :sticker:assembleDebug
@@ -54,6 +70,7 @@ jobs:
 
       # Na main, publica o APK numa release própria (sem tirar o "latest" do Consigliere).
       - name: Publish release
+        id: release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,7 +78,69 @@ jobs:
           VERSION=$(grep -oP 'versionName = "\K[^"]+' sticker/build.gradle.kts)
           TAG="sticker-v${VERSION}-${GITHUB_RUN_NUMBER}"
           cp sticker/build/outputs/apk/debug/sticker-debug.apk "UnusualStickers-${VERSION}.apk"
-          gh release create "$TAG" "UnusualStickers-${VERSION}.apk" --draft --latest=false \
-            --title "Unusual Stickers ${VERSION}" \
-            --notes "Build ${GITHUB_SHA::7}. Baixe o APK no celular e instale."
-          gh release edit "$TAG" --draft=false --latest=false
+          if release=$(gh release view "$TAG" --json isDraft,targetCommitish); then
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null
+            if jq -e '.isDraft' <<<"$release" >/dev/null; then
+              gh release upload "$TAG" "UnusualStickers-${VERSION}.apk" --clobber
+              gh release edit "$TAG" --draft=false --latest=false
+            fi
+          else
+            gh release create "$TAG" "UnusualStickers-${VERSION}.apk" --draft --latest=false \
+              --target "$GITHUB_SHA" --title "Unusual Stickers ${VERSION}" \
+              --notes "Build ${GITHUB_SHA::7}. Baixe o APK no celular e instale."
+            gh release edit "$TAG" --draft=false --latest=false
+          fi
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+          test "$tag_sha" = "$GITHUB_SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Identificar o PR mesclado
+        id: merge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -r --arg sha "$GITHUB_SHA" '
+              first(.[] | select(.merged_at and .base.ref == "main" and .merge_commit_sha == $sha) | .number) // empty
+            ')
+          if [ -z "$number" ]; then
+            echo "Este commit não é o resultado do merge de um PR na main. A release fica no GitHub."
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+  publish-play:
+    name: Enviar release à Google Play
+    needs: build
+    if: github.repository == 'trevisollinux/conselheiro-ia' && needs.build.outputs.merged_pr != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: unusual-stickers-google-play
+      queue: max
+    environment:
+      name: google-play
+      url: https://play.google.com/store/apps/details?id=com.trevisolli.unusualstickers
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: unusual-stickers-play-store-aab
+          path: play-bundle
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .github/scripts/google-play
+
+      - name: Publicar AAB na faixa de produção
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+        run: |
+          node .github/scripts/google-play/publish.mjs play-bundle/sticker-release.aab "$RELEASE_TAG" "$VERSION_CODE"

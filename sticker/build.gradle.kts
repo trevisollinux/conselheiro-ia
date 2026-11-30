@@ -13,7 +13,7 @@ android {
         applicationId = "com.trevisolli.unusualstickers"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
+        versionCode = System.getenv("STICKER_VERSION_CODE")?.toIntOrNull() ?: 18
         versionName = "1.10"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

@@ -7,8 +7,10 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,7 +82,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -113,6 +114,7 @@ import com.trevisolli.conselheirosticker.data.Emojis
 import com.trevisolli.conselheirosticker.data.PackStore
 import com.trevisolli.conselheirosticker.data.WebpEncoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -510,32 +512,33 @@ private fun TrimPanel(info: ClipInfo, onConfirm: (startMs: Int, endMs: Int) -> U
     // A prévia mostra o quadro da ponta que está sendo mexida (início ou fim do trecho).
     var showingEnd by remember(info) { mutableStateOf(false) }
     val context = LocalContext.current
-    val previewer = remember(info) { runCatching { Clips.FramePreview(context, info) }.getOrNull() }
-    DisposableEffect(previewer) { onDispose { previewer?.close() } }
     val targetMs = (if (showingEnd) range.endInclusive else range.start).toInt()
-    // ▶ Ver trecho: toca só o pedaço escolhido, em loop (vídeo pelo player do Android, sem som;
-    // GIF quadro a quadro).
     var playing by remember(info) { mutableStateOf(false) }
-    var gifFrame by remember(info) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var playbackFailed by remember(info) { mutableStateOf(false) }
     val startMs = range.start.toInt()
     val endMs = range.endInclusive.toInt()
-    if (info.isGif) {
-        LaunchedEffect(playing, startMs, endMs) {
-            if (!playing) return@LaunchedEffect
-            var t = startMs
-            while (true) {
-                val f = withContext(Dispatchers.IO) { previewer?.frame(t) }
-                if (f != null) gifFrame = f
-                kotlinx.coroutines.delay(100)
-                t += 100
-                if (t > endMs) t = startMs
+    val frame by produceState(info.preview, info) {
+        value = info.preview
+        withContext(Dispatchers.IO) {
+            val previewer = runCatching { Clips.FramePreview(context, info) }.getOrNull() ?: return@withContext
+            previewer.use {
+                snapshotFlow { Triple(playing, range, showingEnd) }.collectLatest { (play, selection, showEnd) ->
+                    val start = selection.start.toInt()
+                    val end = selection.endInclusive.toInt()
+                    if (play && info.isGif) {
+                        var time = start
+                        while (true) {
+                            previewer.frame(time)?.let { value = it }
+                            delay(100)
+                            time = if (time + 100 < end) time + 100 else start
+                        }
+                    } else if (!play) {
+                        delay(80)
+                        previewer.frame(if (showEnd) end else start)?.let { value = it }
+                    }
+                }
             }
         }
-    }
-    val frame by produceState(info.preview, previewer, targetMs / 50) {
-        kotlinx.coroutines.delay(80) // espera o dedo parar um pouco antes de ler o quadro
-        val f = withContext(Dispatchers.IO) { previewer?.frame(targetMs) }
-        if (f != null) value = f
     }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -545,9 +548,12 @@ private fun TrimPanel(info: ClipInfo, onConfirm: (startMs: Int, endMs: Int) -> U
         Text("Escolha o trecho", style = MaterialTheme.typography.titleMedium)
         Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
             if (playing && !info.isGif) {
-                TrimVideoPlayer(info.uri, startMs, endMs, Modifier.height(220.dp))
+                TrimVideoPlayer(info.uri, startMs, endMs, Modifier.height(220.dp)) {
+                    playing = false
+                    playbackFailed = true
+                }
             } else {
-                (if (playing) gifFrame ?: frame else frame)?.let {
+                frame?.let {
                     androidx.compose.foundation.Image(
                         it.asImageBitmap(), contentDescription = null,
                         modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)),
@@ -556,12 +562,19 @@ private fun TrimPanel(info: ClipInfo, onConfirm: (startMs: Int, endMs: Int) -> U
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { playing = !playing }) {
+            OutlinedButton(onClick = {
+                playbackFailed = false
+                playing = !playing
+            }) {
                 Text(if (playing) "⏸ Parar" else "▶ Ver trecho")
             }
             Text(
-                if (playing) "Tocando o trecho em loop"
-                else (if (showingEnd) "Mostrando o fim: %.1f s" else "Mostrando o início: %.1f s").format(targetMs / 1000f),
+                when {
+                    playbackFailed -> "Não consegui reproduzir a prévia"
+                    playing -> "Tocando o trecho em loop"
+                    showingEnd -> "Mostrando o fim: %.1f s".format(targetMs / 1000f)
+                    else -> "Mostrando o início: %.1f s".format(targetMs / 1000f)
+                },
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -571,6 +584,7 @@ private fun TrimPanel(info: ClipInfo, onConfirm: (startMs: Int, endMs: Int) -> U
             value = range,
             onValueChange = { r ->
                 playing = false // mexeu na faixa: volta a mostrar o quadro da ponta
+                playbackFailed = false
                 showingEnd = r.start == range.start && r.endInclusive != range.endInclusive
                 // Janela de no máximo 10 s: mexer uma ponta arrasta a outra.
                 range = when {
@@ -593,32 +607,46 @@ private fun TrimPanel(info: ClipInfo, onConfirm: (startMs: Int, endMs: Int) -> U
 
 /** Toca o vídeo só entre [startMs] e [endMs], sem som, voltando ao início do trecho no fim. */
 @Composable
-private fun TrimVideoPlayer(uri: Uri, startMs: Int, endMs: Int, modifier: Modifier) {
-    var view by remember { mutableStateOf<android.widget.VideoView?>(null) }
+private fun TrimVideoPlayer(
+    uri: Uri,
+    startMs: Int,
+    endMs: Int,
+    modifier: Modifier,
+    onPlaybackError: () -> Unit,
+) {
+    var playback by remember { mutableStateOf<Pair<VideoView, MediaPlayer>?>(null) }
     AndroidView(
         factory = { ctx ->
-            android.widget.VideoView(ctx).apply {
-                setOnPreparedListener { mp ->
-                    mp.setVolume(0f, 0f)
-                    mp.isLooping = false
-                    seekTo(startMs)
-                    start()
+            VideoView(ctx).apply {
+                setOnPreparedListener { player ->
+                    player.setVolume(0f, 0f)
+                    player.setOnSeekCompleteListener { start() }
+                    playback = this to player
+                    if (startMs == 0) start()
+                    else player.seekTo(startMs.toLong(), MediaPlayer.SEEK_CLOSEST)
                 }
-                setOnCompletionListener { seekTo(startMs); start() }
+                setOnCompletionListener { player ->
+                    player.seekTo(startMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                }
+                setOnErrorListener { _, _, _ ->
+                    onPlaybackError()
+                    true
+                }
                 setVideoURI(uri)
-                view = this
             }
         },
         modifier = modifier,
         onRelease = { it.stopPlayback() },
     )
-    // Chegou no fim do trecho (ou ficou antes do começo): volta para o início.
-    LaunchedEffect(view, startMs, endMs) {
-        val v = view ?: return@LaunchedEffect
+    LaunchedEffect(playback, startMs, endMs) {
+        val (view, player) = playback ?: return@LaunchedEffect
         while (true) {
-            kotlinx.coroutines.delay(50)
-            val pos = v.currentPosition
-            if (v.isPlaying && (pos >= endMs || pos < startMs - 300)) v.seekTo(startMs)
+            delay(50)
+            if (view.isPlaying && view.currentPosition >= endMs) {
+                // VideoView.seekTo usa quadro-chave. Em trechos curtos, isso podia prender o loop.
+                view.pause()
+                player.seekTo(startMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+            }
         }
     }
 }

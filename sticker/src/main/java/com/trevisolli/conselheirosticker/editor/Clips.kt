@@ -130,7 +130,14 @@ object Clips {
      */
     class FramePreview(context: Context, private val info: ClipInfo) : java.io.Closeable {
         private val retriever: MediaMetadataRetriever? =
-            if (info.isGif) null else MediaMetadataRetriever().apply { setDataSource(context, info.uri) }
+            if (info.isGif) null else MediaMetadataRetriever().apply {
+                try {
+                    setDataSource(context, info.uri)
+                } catch (e: Exception) {
+                    release()
+                    throw e
+                }
+            }
         @Suppress("DEPRECATION")
         private val movie: android.graphics.Movie? = if (info.isGif) decodeGif(context, info.uri) else null
 

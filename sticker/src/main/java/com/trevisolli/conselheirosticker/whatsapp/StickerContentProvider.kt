@@ -8,6 +8,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.trevisolli.conselheirosticker.R
 import com.trevisolli.conselheirosticker.data.Pack
 import com.trevisolli.conselheirosticker.data.PackStore
 import java.io.FileNotFoundException
@@ -46,6 +47,9 @@ class StickerContentProvider : ContentProvider() {
     }.also { it.setNotificationUri(context!!.contentResolver, uri) }
 
     private fun packsCursor(packs: List<Pack>): Cursor {
+        val ctx = requireNotNull(context)
+        val appName = ctx.getString(R.string.app_name)
+        val playStoreLink = "https://play.google.com/store/apps/details?id=${ctx.packageName}"
         val c = MatrixCursor(
             arrayOf(
                 "sticker_pack_identifier", "sticker_pack_name", "sticker_pack_publisher",
@@ -58,8 +62,9 @@ class StickerContentProvider : ContentProvider() {
         packs.forEach { p ->
             c.addRow(
                 arrayOf<Any>(
-                    p.id, p.name, p.publisher, p.trayFile, "", "", "", "", "", "",
-                    p.version.toString(), 0, if (p.animated) 1 else 0,
+                    p.id, p.name, appName, p.trayFile, playStoreLink, "", "", "", "", "",
+                    // Invalida os metadados que o WhatsApp guardou com o publicador antigo.
+                    "${p.version}-attribution", 0, if (p.animated) 1 else 0,
                 )
             )
         }

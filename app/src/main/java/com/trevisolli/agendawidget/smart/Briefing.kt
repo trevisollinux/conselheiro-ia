@@ -21,6 +21,7 @@ import com.trevisolli.agendawidget.MainActivity
 import com.trevisolli.agendawidget.R
 import com.trevisolli.agendawidget.data.AgendaItem
 import com.trevisolli.agendawidget.data.AgendaRepository
+import com.trevisolli.agendawidget.data.AtomicJson
 import com.trevisolli.agendawidget.data.Settings
 import com.trevisolli.agendawidget.data.Source
 import com.trevisolli.agendawidget.data.TodoistSource
@@ -168,10 +169,9 @@ object Briefing {
 
     @Synchronized
     fun history(context: Context): List<Entry> {
-        val f = file(context)
-        if (!f.exists()) return emptyList()
+        val raw = AtomicJson.readText(file(context)) ?: return emptyList()
         return try {
-            val arr = JSONArray(f.readText())
+            val arr = JSONArray(raw)
             List(arr.length()) {
                 val o = arr.getJSONObject(it)
                 Entry(o.getLong("time"), Slot.valueOf(o.getString("slot")), o.getString("text"))
@@ -184,7 +184,8 @@ object Briefing {
     @Synchronized
     fun save(context: Context, entry: Entry) {
         val list = (listOf(entry) + history(context)).take(MAX)
-        file(context).writeText(
+        AtomicJson.writeText(
+            file(context),
             JSONArray().apply {
                 list.forEach { put(JSONObject().put("time", it.time).put("slot", it.slot.name).put("text", it.text)) }
             }.toString(),

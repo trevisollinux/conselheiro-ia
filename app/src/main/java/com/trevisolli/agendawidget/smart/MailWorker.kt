@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -37,8 +39,20 @@ class MailWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             }
             work.enqueueUniquePeriodicWork(
                 NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 PeriodicWorkRequestBuilder<MailWorker>(15, TimeUnit.MINUTES)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .build(),
+            )
+        }
+
+        /** Checagem imediata (ex.: quando chega push do Gmail ou no refresh do widget). */
+        fun runNow(context: Context) {
+            if (!MailSource.configured(context)) return
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "$NAME-now",
+                ExistingWorkPolicy.KEEP,
+                OneTimeWorkRequestBuilder<MailWorker>()
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build(),
             )

@@ -72,7 +72,11 @@ class NotificationWatcher : NotificationListenerService() {
         val isEmail = sbn.packageName in EMAIL_APPS
         if (sbn.packageName == "com.google.android.gm" && MailSource.coversGmailNotification(
                 this, extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
-            )) return
+            )) {
+            // Chegou e-mail novo no Gmail: puxa já pelo IMAP (corpo completo e boletos em PDF).
+            MailWorker.runNow(applicationContext)
+            return
+        }
 
         val style = runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) }.getOrNull()
         val summary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0
@@ -88,9 +92,9 @@ class NotificationWatcher : NotificationListenerService() {
         val cutOff = System.currentTimeMillis() - 2 * 3_600_000L
         val messageTime = n.`when`.takeIf { it > 0 } ?: sbn.postTime
         val messages = style?.messages.orEmpty().mapNotNull { item ->
-            val person = item.person ?: return@mapNotNull null
-            val text = item.text?.toString()?.trim()?.take(4000) ?: return@mapNotNull null
-            Incoming(person.name?.toString().orEmpty().ifBlank { title }, text, item.timestamp.takeIf { it > 0 } ?: messageTime)
+            val text = item.text?.toString()?.trim()?.take(4000)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val senderName = item.person?.name?.toString().orEmpty().ifBlank { title }
+            Incoming(senderName, text, item.timestamp.takeIf { it > 0 } ?: messageTime)
         }.ifEmpty {
             if (summary) emptyList()
             else {
@@ -133,7 +137,7 @@ class NotificationWatcher : NotificationListenerService() {
         if (settings.hasSeen(seen)) return
 
         val day = dateOf(message.time)
-        val combined = previous.firstNotNullOfOrNull { WhatsAppContext.combine(it.body, message.body, day) }
+        val combined = WhatsAppContext.combineWindow(previous.map { it.body }, message.body, day)
         val payment = previous.firstNotNullOfOrNull { WhatsAppContext.combinePayment(it.body, message.body) }
         Intake.process(
             context, batch.origin, message.sender, message.body,
@@ -179,7 +183,7 @@ class NotificationWatcher : NotificationListenerService() {
             "newsletter|você está recebendo este e-mail|" +
                 "voce esta recebendo|fazer login|login com o google|alerta de segurança|alerta de seguranca|" +
                 "código de verificação|codigo de verificacao|redefinir (a )?senha|cancelar inscrição|cancelar inscricao|" +
-                "unsubscribe|promoção|promocao|cupom|% off|seu pedido|rastreio|" +
+                "unsubscribe|promoção|promocao|cupom|% off|pedido enviado|pedido entregue|" +
                 "compartilhou alguns dados|conta do google|novas condições|novas condicoes|termos de uso|política de privacidade|" +
                 "politica de privacidade|atualização dos termos|seu extrato|webinar|inscreva-se",
         )

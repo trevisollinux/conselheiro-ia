@@ -50,9 +50,11 @@ android {
             signingConfig = signingConfigs.getByName("fixed")
         }
         release {
-            isMinifyEnabled = false
-            // Sem a chave de upload, o release sai sem assinatura (não serve para a loja).
-            signingConfig = if (uploadKeystore != null) signingConfigs.getByName("upload") else null
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Sem UPLOAD_KEYSTORE_PATH (caso do APK do GitHub Releases), assina com a chave fixa para instalar por cima.
+            signingConfig = if (uploadKeystore != null) signingConfigs.getByName("upload") else signingConfigs.getByName("fixed")
         }
     }
 

@@ -2,11 +2,16 @@ package com.trevisolli.agendawidget.smart
 
 import android.content.Context
 import com.trevisolli.agendawidget.data.AgendaRepository
+import com.trevisolli.agendawidget.data.CalendarWriter
+import com.trevisolli.agendawidget.data.Settings
+import com.trevisolli.agendawidget.data.TodoistSource
 import com.trevisolli.agendawidget.data.WeatherSource
+import com.trevisolli.agendawidget.widget.RefreshWorker
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -21,6 +26,28 @@ internal object GeminiLiveTools {
                 field = "data", fieldDescription = "Data em formato ISO, AAAA-MM-DD."))
             put(declare("buscar_mensagens", "Busca e-mails e notificações recentes por assunto, remetente ou palavras.",
                 field = "consulta", fieldDescription = "Nome ou palavras da busca.", required = true))
+            put(declareMulti(
+                "criar_evento",
+                "Cria um compromisso na agenda do celular.",
+                mapOf(
+                    "titulo" to "Título curto do compromisso.",
+                    "data" to "Data ISO AAAA-MM-DD.",
+                    "hora" to "Hora HH:MM (opcional; omita se for o dia inteiro).",
+                ),
+                required = listOf("titulo", "data"),
+            ))
+            put(declareMulti(
+                "criar_tarefa",
+                "Cria uma tarefa ou lembrete no Todoist (ou na agenda se o Todoist não estiver conectado).",
+                mapOf(
+                    "titulo" to "O que lembrar de fazer.",
+                    "data" to "Data ISO AAAA-MM-DD (opcional).",
+                    "hora" to "Hora HH:MM (opcional).",
+                ),
+                required = listOf("titulo"),
+            ))
+            put(declare("guardar_memoria", "Guarda uma informação pessoal pedida pela pessoa ('lembra que...').",
+                field = "fato", fieldDescription = "Fato a guardar.", required = true))
         }
     }
 
@@ -39,7 +66,55 @@ internal object GeminiLiveTools {
                 if (allowPersonal()) result(found.take(5_000)) else locked()
             }
         } else locked()
+        "criar_evento" -> if (allowPersonal()) createEvent(context, args) else locked()
+        "criar_tarefa" -> if (allowPersonal()) createTask(context, args) else locked()
+        "guardar_memoria" -> if (allowPersonal()) {
+            val fact = args.optString("fato").trim().take(400)
+            if (fact.isBlank()) result("Informe o que guardar.")
+            else {
+                Memory.add(context, fact)
+                result("Guardado na memória: $fact")
+            }
+        } else locked()
         else -> result("Função indisponível.")
+    }
+
+    private fun createEvent(context: Context, args: JSONObject): JSONObject {
+        val title = args.optString("titulo").trim().take(120)
+        if (title.isBlank()) return result("Faltou o título do compromisso.")
+        val date = args.optString("data").trim().takeIf { it.isNotBlank() }
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now()
+        val time = args.optString("hora").trim().takeIf { it.isNotBlank() }
+            ?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
+        val id = CalendarWriter.insert(context, title, date, time, 60, "Criado por voz no Consigliere")
+            ?: return result("Não consegui criar na agenda. Peça para liberar a permissão de escrita na agenda.")
+        RefreshWorker.runNow(context)
+        return result("Evento criado na agenda (#$id): $title em $date" + (time?.let { " às $it" } ?: ""))
+    }
+
+    private fun createTask(context: Context, args: JSONObject): JSONObject {
+        val title = args.optString("titulo").trim().take(140)
+        if (title.isBlank()) return result("Faltou o título da tarefa.")
+        val date = args.optString("data").trim().takeIf { it.isNotBlank() }
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val time = args.optString("hora").trim().takeIf { it.isNotBlank() }
+            ?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
+        val token = Settings(context).todoistToken
+        return if (token.isNotBlank()) {
+            runCatching {
+                TodoistSource.create(token, title, date, time, null)
+                RefreshWorker.runNow(context)
+                result("Tarefa criada no Todoist: $title")
+            }.getOrElse { result("Erro ao criar no Todoist: ${it.message?.take(80)}") }
+        } else {
+            val id = CalendarWriter.insert(context, title, date ?: LocalDate.now(), time, 30, "Lembrete por voz")
+            if (id != null) {
+                RefreshWorker.runNow(context)
+                result("Lembrete criado na agenda: $title")
+            } else {
+                result("Conecte o Todoist ou libere a escrita na agenda nas Configurações.")
+            }
+        }
     }
 
     private fun agenda(context: Context, date: String): JSONObject {
@@ -71,5 +146,15 @@ internal object GeminiLiveTools {
             if (required) parameters.put("required", JSONArray().put(field))
             put("parameters", parameters)
         }
+    }
+
+    private fun declareMulti(
+        name: String, description: String, fields: Map<String, String>, required: List<String>,
+    ): JSONObject = JSONObject().put("name", name).put("description", description).apply {
+        val props = JSONObject()
+        fields.forEach { (k, desc) -> props.put(k, JSONObject().put("type", "STRING").put("description", desc)) }
+        val params = JSONObject().put("type", "OBJECT").put("properties", props)
+        if (required.isNotEmpty()) params.put("required", JSONArray(required))
+        put("parameters", params)
     }
 }

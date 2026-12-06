@@ -181,11 +181,16 @@ class GeofenceReceiver : BroadcastReceiver() {
     }
 }
 
-/** Geofences somem quando o celular reinicia: registra de novo. */
+/** Geofences e serviços somem quando o celular reinicia ou o APK atualiza: religa tudo. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            Places.register(context.applicationContext)
+            val app = context.applicationContext
+            Places.register(app)
+            NotificationWatcher.rebind(app)
+            com.trevisolli.agendawidget.widget.RefreshWorker.schedule(app)
+            Briefing.scheduleAll(app)
+            MailWorker.schedule(app)
         }
     }
 }

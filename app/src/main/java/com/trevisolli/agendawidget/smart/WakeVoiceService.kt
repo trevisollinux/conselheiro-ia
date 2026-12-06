@@ -79,7 +79,8 @@ class WakeVoiceService : Service() {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Consigliere:VoiceActivation").apply {
                     setReferenceCounted(false)
-                    acquire()
+                    // Janela renovável em vez de WakeLock infinito: se o microfone ficar silenciado por horas, poupa bateria.
+                    acquire(WAKELOCK_WINDOW_MS)
                 }
         } catch (e: Exception) {
             state.value = "O Android não liberou a escuta"
@@ -183,7 +184,10 @@ class WakeVoiceService : Service() {
                             signal -> "Recebendo áudio" + (inputDevice?.productName?.toString()?.let { " · $it" } ?: "")
                             else -> "Aguardando sinal do microfone"
                         }
-                        if (!silenced && signal) onSignal()
+                        if (!silenced && signal) {
+                            onSignal()
+                            wakeLock?.acquire(WAKELOCK_WINDOW_MS)
+                        }
                         signal = false
                     }
                     if (count == 0) {
@@ -351,8 +355,9 @@ class WakeVoiceService : Service() {
                 }
                 append("Responda à pergunta atual no áudio. Se estiver inaudível, peça para repetir.")
             },
-            audio = WakeAudio.wav(pcm) to "audio/wav", fastTimeoutMs = 30_000,
-            thinking = AiThinking.LOW,
+            audio = WakeAudio.wav(pcm) to "audio/wav", fastTimeoutMs = 20_000,
+            thinking = AiThinking.NONE,
+            jsonResponse = true,
         )
         val json = AiClient.extractJson(raw)
         return LockedReply(
@@ -440,6 +445,11 @@ class WakeVoiceService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        state.value = IDLE
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         recorder?.let { runCatching { it.stop() } }
@@ -472,6 +482,7 @@ class WakeVoiceService : Service() {
         private val activeStates = setOf(STARTING, LISTENING, FOLLOW_UP, WAITING_FOR_MIC, LIVE_CONNECTING, LIVE_LISTENING, WORKING)
         private const val NOTICE_ID = 163
         private const val RESPONSE_STATUS_ID = 164
+        private const val WAKELOCK_WINDOW_MS = 15 * 60_000L
         private const val CHANNEL = "wake_voice"
         private const val STOP = "com.trevisolli.agendawidget.STOP_WAKE_VOICE"
         private const val PENDING_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT

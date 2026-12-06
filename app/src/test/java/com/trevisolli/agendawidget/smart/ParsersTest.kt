@@ -113,6 +113,74 @@ class ParsersTest {
     @Test fun emailAutomaticoIgnorado() {
         assertTrue(NotificationWatcher.AUTOMATED.containsMatchIn("no-reply@accounts.google.com alerta de segurança"))
         assertFalse(NotificationWatcher.AUTOMATED.containsMatchIn("joão: consulta com dr. paulo quinta às 15h"))
+        assertFalse(NotificationWatcher.AUTOMATED.containsMatchIn("clínica: confirmação do seu pedido de consulta quinta às 10h"))
+    }
+
+    @Test fun vendasERecebimentosNaoViramContasAPagar() {
+        assertTrue(Bills.find("Parabéns, você vendeu! O comprador escolheu boleto: pagamento pendente de R$ 250,00 com vencimento em 20/11/2026.", "Mercado Livre", today).isEmpty())
+        assertTrue(Bills.find("Nova venda aprovada! Valor a receber: R$ 180,00. Envie o produto até amanhã.", "OLX", today).isEmpty())
+        assertTrue(Bills.find("Você recebeu um Pix de R$ 95,00. Chave Pix: meu@email.com", "Nubank", today).isEmpty())
+        assertTrue(Bills.find("Reembolso aprovado de R$ 49,90 na sua fatura.", "Loja", today).isEmpty())
+    }
+
+    @Test fun boletoReconheceNbspHifenQuebraDeLinhaEFatorFebraban() {
+        // &nbsp; (\u00A0) e quebra de linha no meio da linha digitável do Itaú (341), fator 1656 = 10/12/2026, valor R$ 642,80.
+        val itauMultiline = "34191.79001\u00A001043.510047\n91020.150008\u00A08\u00A016560000064280"
+        val b = Bills.find("Segue boleto do condomínio:\nBeneficiário: CONDOMINIO ED AURORA\n$itauMultiline", "Administradora", LocalDate.of(2026, 12, 5)).single()
+        assertEquals("boleto", b.kind)
+        assertEquals("Itaú", b.institution)
+        assertEquals("Condominio ED Aurora", b.beneficiary)
+        assertEquals("R$ 642,80", b.value)
+        assertEquals(LocalDate.of(2026, 12, 10), b.due)
+
+        // Concessionária (48 dígitos com hífens: Energia / Gás, valor R$ 143,59).
+        val luz = "83670000001-7 43590024020-9 02405000243-5 83121010211-0"
+        val contaLuz = Bills.find("Fatura de energia vence em 18/11/2026:\n$luz", "Enel", today).single()
+        assertEquals("boleto", contaLuz.kind)
+        assertEquals(48, contaLuz.code.length)
+        assertEquals("Energia / Gás", contaLuz.institution)
+        assertEquals("R$ 143,59", contaLuz.value)
+    }
+
+    @Test fun bolePixUneQrCodePixELinhaDigitavelNumUnicoCardRico() {
+        val linha = "34191.79001 01043.510047 91020.150008 8 16560000064280"
+        val qrPix = "00020101021226580014br.gov.bcb.pix2536pix.exemplo.com/qr/v2/cobv/abc1234565204000053039865406642.805802BR5920CONDOMINIO ED AURORA6009SAO PAULO6304ABCD"
+        val extracted = "Referente a: Taxa condominial Dez/2026\nLinha digitável: $linha\nPix copia e cola: $qrPix"
+        val bill = Bills.find(extracted, "Administradora", LocalDate.of(2026, 12, 5)).single()
+        assertTrue(Bills.isHybridBolePix(bill))
+        assertEquals(qrPix, Bills.pixPayload(bill))
+        assertEquals(47, bill.code.length)
+        assertEquals("Itaú", bill.institution)
+        assertEquals("Condominio ED Aurora", bill.beneficiary)
+        assertEquals("R$ 642,80", bill.value)
+        assertEquals(LocalDate.of(2026, 12, 10), bill.due)
+        assertEquals(2, Bills.copyActions(bill).size)
+        assertEquals("⚡ Copiar Pix", Bills.copyActions(bill)[0].label)
+    }
+
+    @Test fun datasHorariosEConversaPicadaDoWhatsApp() {
+        val r1 = RuleParser.parse("bora tomar um café amanhã umas 3 da tarde?", today)
+        assertEquals(today.plusDays(1), r1.date)
+        assertEquals(LocalTime.of(15, 0), r1.time)
+        assertTrue(r1.hasKeyword)
+
+        val r2 = RuleParser.parse("exame marcado para 10 de dez às 9 e meia", today)
+        assertEquals(LocalDate.of(2026, 12, 10), r2.date)
+        assertEquals(LocalTime.of(9, 30), r2.time)
+
+        // 3 mensagens seguidas no WhatsApp (mais recente primeiro na lista de anteriores)
+        val joined = WhatsAppContext.combineWindow(
+            previousNewestFirst = listOf("Quinta agora", "Bora tomar um café?"),
+            latest = "Pode ser às 16h",
+            today = today,
+        )!!
+        val parsed = RuleParser.parse(joined, today)
+        assertTrue(RuleParser.isStrong(parsed))
+        assertEquals(LocalDate.of(2026, 11, 12), parsed.date)
+        assertEquals(LocalTime.of(16, 0), parsed.time)
+
+        // Agradecimento solto depois não regera sugestão
+        assertNull(WhatsAppContext.combineWindow(listOf("Consulta amanhã às 15h"), "Muito obrigado", today))
     }
 }
 

@@ -14,7 +14,7 @@ enum class AiProvider(val label: String, val defaultModel: String, val keyHint: 
 }
 
 enum class AiThinking(val label: String, val apiValue: String?) {
-    AUTO("Automático", null), LOW("Baixo", "low"), MEDIUM("Médio", "medium"), HIGH("Alto", "high");
+    AUTO("Automático", null), NONE("Rápido", "none"), LOW("Baixo", "low"), MEDIUM("Médio", "medium"), HIGH("Alto", "high");
 
     companion object {
         fun fromName(name: String?) = entries.firstOrNull { it.name == name } ?: AUTO
@@ -152,10 +152,12 @@ object AiClient {
         /** Pedido com alguém esperando na tela: [fastTimeoutMs] de espera, sem segunda tentativa por demora. */
         fastTimeoutMs: Int? = null,
         thinking: AiThinking = AiThinking.LOW,
+        /** Quando true, pede JSON estruturado nativamente ao provedor (Gemini / OpenAI). */
+        jsonResponse: Boolean = false,
     ): String {
         if (fastTimeoutMs != null) Http.readTimeoutOverride.set(fastTimeoutMs)
         try {
-            return completeGuarded(provider, key, model, system, user, jpeg, audio, thinking)
+            return completeGuarded(provider, key, model, system, user, jpeg, audio, thinking, jsonResponse)
         } finally {
             Http.readTimeoutOverride.remove()
         }
@@ -163,11 +165,11 @@ object AiClient {
 
     private fun completeGuarded(
         provider: AiProvider, key: String, model: String, system: String, user: String,
-        jpeg: ByteArray?, audio: Pair<ByteArray, String>?, thinking: AiThinking,
+        jpeg: ByteArray?, audio: Pair<ByteArray, String>?, thinking: AiThinking, jsonResponse: Boolean,
     ): String {
         pausedUntil(model).takeIf { it > 0 }?.let { throw RateLimited(it) }
         return try {
-            completeOnce(provider, key, model, system, user, jpeg, audio, thinking)
+            completeOnce(provider, key, model, system, user, jpeg, audio, thinking, jsonResponse)
         } catch (e: IOException) {
             if (e !is RateLimited && e.message.orEmpty().startsWith("HTTP 429")) throw RateLimited(pauseFor(model, e.message.orEmpty()))
             throw e
@@ -176,21 +178,21 @@ object AiClient {
 
     private fun completeOnce(
         provider: AiProvider, key: String, model: String, system: String, user: String,
-        jpeg: ByteArray?, audio: Pair<ByteArray, String>?, thinking: AiThinking,
+        jpeg: ByteArray?, audio: Pair<ByteArray, String>?, thinking: AiThinking, jsonResponse: Boolean,
     ): String {
         val image = jpeg?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
         val sound = audio?.let { Base64.encodeToString(it.first, Base64.NO_WRAP) to it.second }
         val modelKey = provider to model
         val first = redirects[modelKey] ?: model
         return try {
-            withRetryOnTimeout(provider) { call(provider, key, first, system, user, image, sound, thinking) }
+            withRetryOnTimeout(provider) { call(provider, key, first, system, user, image, sound, thinking, jsonResponse) }
         } catch (e: IOException) {
             // Modelo aposentado: tenta uma vez com o que o próprio provedor sugeriu.
             val msg = e.message.orEmpty()
             val suggested = SUGGESTED.find(msg)?.groupValues?.get(1)?.trimEnd('.')
             if (!msg.startsWith("HTTP 404") || suggested == null || suggested == first) throw e
             redirects[modelKey] = suggested
-            withRetryOnTimeout(provider) { call(provider, key, suggested, system, user, image, sound, thinking) }
+            withRetryOnTimeout(provider) { call(provider, key, suggested, system, user, image, sound, thinking, jsonResponse) }
         }
     }
 
@@ -219,11 +221,14 @@ object AiClient {
         }
     }
 
-    private fun call(provider: AiProvider, key: String, model: String, system: String, user: String, image: String?, sound: Pair<String, String>?, thinking: AiThinking): String =
+    private fun call(
+        provider: AiProvider, key: String, model: String, system: String, user: String,
+        image: String?, sound: Pair<String, String>?, thinking: AiThinking, jsonResponse: Boolean,
+    ): String =
         when (provider) {
             AiProvider.CLAUDE -> claude(key, model, system, user, image, thinking)
-            AiProvider.OPENAI -> openAi(key, model, system, user, image, thinking)
-            AiProvider.GEMINI -> gemini(key, model, system, user, image, sound, thinking)
+            AiProvider.OPENAI -> openAi(key, model, system, user, image, thinking, jsonResponse)
+            AiProvider.GEMINI -> gemini(key, model, system, user, image, sound, thinking, jsonResponse)
         }.trim()
 
     /** Transcrição pela OpenAI (o Gemini ouve o áudio direto no pedido). */
@@ -264,7 +269,7 @@ object AiClient {
             "x-api-key" to key,
             "anthropic-version" to "2023-06-01",
         )
-        if (supportsThinking(AiProvider.CLAUDE, model) && thinking.apiValue != null) {
+        if (supportsThinking(AiProvider.CLAUDE, model) && thinking.apiValue != null && thinking != AiThinking.NONE) {
             body.put("thinking", JSONObject().put("type", "adaptive"))
                 .put("output_config", JSONObject().put("effort", thinking.apiValue))
         }
@@ -284,7 +289,7 @@ object AiClient {
         }
     }
 
-    private fun openAi(key: String, model: String, system: String, user: String, image: String?, thinking: AiThinking): String {
+    private fun openAi(key: String, model: String, system: String, user: String, image: String?, thinking: AiThinking, jsonResponse: Boolean): String {
         val content = JSONArray().put(JSONObject().put("type", "text").put("text", user))
         if (image != null) {
             content.put(
@@ -300,8 +305,11 @@ object AiClient {
                     .put(JSONObject().put("role", if (Regex("^o[0-9]+").containsMatchIn(model)) "developer" else "system").put("content", system))
                     .put(JSONObject().put("role", "user").put("content", content)),
             )
-        if (supportsThinking(AiProvider.OPENAI, model) && thinking.apiValue != null) {
+        if (supportsThinking(AiProvider.OPENAI, model) && thinking.apiValue != null && thinking != AiThinking.NONE) {
             body.put("reasoning_effort", thinking.apiValue)
+        }
+        if (jsonResponse) {
+            body.put("response_format", JSONObject().put("type", "json_object"))
         }
         val res = Http.postJson(
             "https://api.openai.com/v1/chat/completions",
@@ -312,7 +320,10 @@ object AiClient {
         return res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
     }
 
-    private fun gemini(key: String, model: String, system: String, user: String, image: String?, sound: Pair<String, String>?, thinking: AiThinking): String {
+    private fun gemini(
+        key: String, model: String, system: String, user: String, image: String?,
+        sound: Pair<String, String>?, thinking: AiThinking, jsonResponse: Boolean,
+    ): String {
         val parts = JSONArray()
         if (image != null) {
             parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", image)))
@@ -328,21 +339,24 @@ object AiClient {
             URLEncoder.encode(model, "UTF-8") + ":generateContent"
         val headers = mapOf("x-goog-api-key" to key)
         val supportsThinkingLevel = supportsThinking(AiProvider.GEMINI, model)
-        val level = thinking.apiValue?.takeIf { supportsThinkingLevel }
-        val res = if (level != null) {
+        val genConfig = JSONObject()
+        if (jsonResponse) genConfig.put("responseMimeType", "application/json")
+        when {
+            thinking == AiThinking.NONE -> genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            supportsThinkingLevel && thinking.apiValue != null ->
+                genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", thinking.apiValue))
+        }
+        val res = if (genConfig.length() > 0) {
             try {
-                Http.postJson(
-                    url, headers,
-                    JSONObject(body.toString()).put(
-                        "generationConfig",
-                        JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", level)),
-                    ),
-                )
+                Http.postJson(url, headers, JSONObject(body.toString()).put("generationConfig", genConfig))
             } catch (e: IOException) {
-                // Modelo que não aceita o ajuste: manda de novo sem ele.
+                // Modelo que não aceita thinkingBudget/thinkingLevel: manda de novo mantendo só responseMimeType (se houver).
                 val message = e.message.orEmpty()
                 if (message.startsWith("HTTP 400") && "thinking" in message.lowercase()) {
-                    Http.postJson(url, headers, body)
+                    val fallbackBody = if (jsonResponse) {
+                        JSONObject(body.toString()).put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+                    } else body
+                    Http.postJson(url, headers, fallbackBody)
                 } else throw e
             }
         } else {

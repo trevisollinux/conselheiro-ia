@@ -21,9 +21,12 @@ object Intake {
         parcels.forEach { NotificationWatcher.notifyParcel(context, it, label) }
         val bills = Bills.scan(context, paymentContext.takeUnless { groupIgnored } ?: body, sender.ifBlank { origin }, receivedAt, sourceId, !groupIgnored)
         bills.fresh.forEach { Bills.notify(context, it) }
+        // Se também houver horário/evento explícito (ex.: consulta marcada + valor), segue para sugerir o compromisso.
+        val parsedForEvent = RuleParser.parse(conversationContext ?: body, Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault()).toLocalDate())
+        val alsoHasAppointment = parsedForEvent.time != null && EVENT_HINT.containsMatchIn(body)
         val reason = when {
-            bills.fresh.isNotEmpty() -> "💸 conta guardada"
-            bills.matched -> "conta já registrada ou paga"
+            (bills.fresh.isNotEmpty() || bills.matched) && !alsoHasAppointment ->
+                if (bills.fresh.isNotEmpty()) "💸 conta guardada" else "conta já registrada ou paga"
             groupIgnored -> "grupo (ignorado para sugestões)"
             isEmail && NotificationWatcher.AUTOMATED.containsMatchIn("${sender.lowercase()} ${body.lineSequence().first().lowercase()}") ->
                 "e-mail automático (ignorado para sugestões)"
@@ -50,4 +53,9 @@ object Intake {
             else -> NotifLog.add(context, label, body, "já sugerido")
         }
     }
+
+    private val EVENT_HINT = Regex(
+        "\\b(?:consulta|reuni[aã]o|exame|dentista|m[eé]dic[oa]|aula|voo|entrevista|sess[aã]o|terapia|agendad[oa]|marcad[oa])\\b",
+        RegexOption.IGNORE_CASE,
+    )
 }

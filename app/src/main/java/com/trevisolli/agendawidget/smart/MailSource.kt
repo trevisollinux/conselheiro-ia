@@ -53,6 +53,8 @@ object MailSource {
 
     fun coversGmailNotification(context: Context, account: String?): Boolean {
         if (!configured(context)) return false
+        // Se o IMAP falhou na última tentativa, deixa a notificação do Gmail atuar como reserva.
+        if (prefs(context).getString("mail_error", "").orEmpty().isNotBlank()) return false
         val connected = address(context)
         return if (account?.contains('@') == true) account.equals(connected, ignoreCase = true)
         else origin(connected) == "Gmail"
@@ -238,7 +240,13 @@ object MailSource {
                             val sender = (message.from?.firstOrNull() as? InternetAddress)?.let {
                                 it.personal ?: it.address
                             }.orEmpty()
-                            val body = (message.subject.orEmpty() + "\n" + text(message)).trim().take(12_000)
+                            val msgText = text(message)
+                            val pdfText = pdfAttachmentsText(context, message, message.subject.orEmpty(), msgText)
+                            val body = listOf(message.subject.orEmpty(), msgText, pdfText)
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n")
+                                .trim()
+                                .take(16_000)
                             val sourceId = "imap:" + java.util.UUID.nameUUIDFromBytes("$account:$uidValidity:$uid".toByteArray())
                             if (!stillConnected()) return processed
                             if (body.isNotBlank()) {
@@ -285,11 +293,17 @@ object MailSource {
         if (part.disposition.equals(Part.ATTACHMENT, ignoreCase = true) || part.fileName != null) return ""
         return when {
             part.isMimeType("text/plain") -> part.content as? String ?: ""
-            part.isMimeType("text/html") ->
-                Html.fromHtml(
-                    (part.content as? String ?: "").replace(Regex("(?is)<blockquote[^>]*>.*?</blockquote>"), ""),
-                    Html.FROM_HTML_MODE_LEGACY,
-                ).toString()
+            part.isMimeType("text/html") -> {
+                val rawHtml = part.content as? String ?: ""
+                val cleanedHtml = rawHtml.replace(Regex("(?is)<blockquote[^>]*>(.*?)</blockquote>")) { m ->
+                    val inner = m.groupValues[1]
+                    // Preserva encaminhamentos que contenham boleto ou código Pix.
+                    if ("000201" in inner || "br.gov.bcb.pix" in inner.lowercase() ||
+                        BillDetails.findBoletos(Html.fromHtml(inner, Html.FROM_HTML_MODE_LEGACY).toString()).isNotEmpty()
+                    ) inner else ""
+                }
+                Html.fromHtml(cleanedHtml, Html.FROM_HTML_MODE_LEGACY).toString()
+            }
             part.isMimeType("multipart/*") -> {
                 val multipart = part.content as Multipart
                 val parts = (0 until multipart.count).map { multipart.getBodyPart(it) }
@@ -301,6 +315,51 @@ object MailSource {
                 }
             }
             else -> ""
+        }
+    }
+
+    /** Lê até 2 anexos PDF pequenos para extrair boletos e QR Codes Pix (BolePix) que vêm fora do corpo do e-mail. */
+    private fun pdfAttachmentsText(context: Context, part: Part, subject: String, bodyText: String): String {
+        if (BillDetails.isIncomingSaleOrCredit("$subject\n$bodyText")) return ""
+        val pdfParts = mutableListOf<Part>()
+        collectPdfParts(part, pdfParts)
+        if (pdfParts.isEmpty()) return ""
+        return pdfParts.take(2).mapNotNull { pdf ->
+            runCatching {
+                if (pdf.size > 11_000_000) return@runCatching null
+                val bytes = pdf.inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > PdfBillReader.MAX_PDF_BYTES) return@use null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: return@runCatching null
+                PdfBillReader.extractFromBytes(context, bytes)?.combinedForScan()?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }.joinToString("\n")
+    }
+
+    private fun collectPdfParts(part: Part, out: MutableList<Part>) {
+        if (out.size >= 2) return
+        val name = part.fileName?.lowercase().orEmpty()
+        if (part.isMimeType("application/pdf") || name.endsWith(".pdf") ||
+            (part.isMimeType("application/octet-stream") && name.endsWith(".pdf"))
+        ) {
+            out += part
+            return
+        }
+        if (part.isMimeType("multipart/*")) {
+            val mp = part.content as? Multipart ?: return
+            for (i in 0 until mp.count) {
+                collectPdfParts(mp.getBodyPart(i), out)
+                if (out.size >= 2) break
+            }
         }
     }
 }

@@ -1,13 +1,34 @@
 package com.trevisolli.agendawidget.data
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
 
+/** Cliente HTTP compartilhado (OkHttp: HTTP/2 + reuso de conexões TLS entre chamadas à IA, Todoist e clima). */
 internal object Http {
     /** Tempo máximo de espera da resposta só para esta thread (pedidos interativos são mais curtos). */
     val readTimeoutOverride = ThreadLocal<Int?>()
+
+    private const val USER_AGENT = "Consigliere/1.0 (app pessoal)"
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+    private val sharedClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private fun client(): OkHttpClient {
+        val overrideMs = readTimeoutOverride.get() ?: return sharedClient
+        return sharedClient.newBuilder()
+            .readTimeout(overrideMs.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     fun getJson(url: String, bearer: String): JSONObject =
         request("GET", url, mapOf("Authorization" to "Bearer $bearer"), null)
@@ -22,39 +43,18 @@ internal object Http {
         url: String, headers: Map<String, String>, fields: Map<String, String>,
         fileField: String, fileName: String, mime: String, bytes: ByteArray,
     ): JSONObject {
-        val boundary = "----consigliere" + System.currentTimeMillis()
-        val out = java.io.ByteArrayOutputStream()
-        fun line(s: String) = out.write((s + "\r\n").toByteArray())
-        fields.forEach { (k, v) ->
-            line("--$boundary")
-            line("Content-Disposition: form-data; name=\"$k\"")
-            line("")
-            line(v)
-        }
-        line("--$boundary")
-        line("Content-Disposition: form-data; name=\"$fileField\"; filename=\"$fileName\"")
-        line("Content-Type: $mime")
-        line("")
-        out.write(bytes)
-        line("")
-        line("--$boundary--")
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 20_000
-            conn.readTimeout = readTimeoutOverride.get() ?: 120_000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-            conn.outputStream.use { it.write(out.toByteArray()) }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw IOException("HTTP $code ${err.take(3000)}")
-            }
-            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            conn.disconnect()
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+            fields.forEach { (k, v) -> addFormDataPart(k, v) }
+            addFormDataPart(fileField, fileName, bytes.toRequestBody(mime.toMediaType()))
+        }.build()
+        val req = Request.Builder().url(url).post(multipart).apply {
+            header("Accept", "application/json")
+            headers.forEach { (k, v) -> header(k, v) }
+        }.build()
+        client().newCall(req).execute().use { res ->
+            val text = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("HTTP ${res.code} ${text.take(3000)}")
+            return if (text.isBlank()) JSONObject() else JSONObject(text)
         }
     }
 
@@ -64,42 +64,28 @@ internal object Http {
     fun getPublic(url: String): JSONObject = request("GET", url, mapOf("User-Agent" to USER_AGENT), null)
 
     fun getBytes(url: String): ByteArray {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
-            return conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
+        val req = Request.Builder().url(url).get().header("User-Agent", USER_AGENT).build()
+        val quick = sharedClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+        quick.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
+            return res.body?.bytes() ?: ByteArray(0)
         }
     }
 
-    private const val USER_AGENT = "Consigliere/1.0 (app pessoal)"
-
     private fun request(method: String, url: String, headers: Map<String, String>, body: JSONObject?): JSONObject {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = method
-            conn.connectTimeout = 20_000
-            conn.readTimeout = readTimeoutOverride.get() ?: 120_000
-            conn.setRequestProperty("Accept", "application/json")
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-            if (body != null) {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.outputStream.use { it.write(body.toString().toByteArray()) }
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw IOException("HTTP $code ${err.take(3000)}")
-            }
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
+        val reqBody = when {
+            body != null -> body.toString().toRequestBody(JSON_MEDIA)
+            method == "POST" || method == "PUT" -> ByteArray(0).toRequestBody(null)
+            else -> null
+        }
+        val req = Request.Builder().url(url).method(method, reqBody).apply {
+            header("Accept", "application/json")
+            headers.forEach { (k, v) -> header(k, v) }
+        }.build()
+        client().newCall(req).execute().use { res ->
+            val text = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("HTTP ${res.code} ${text.take(3000)}")
             return if (text.isBlank()) JSONObject() else JSONObject(text)
-        } finally {
-            conn.disconnect()
         }
     }
 }

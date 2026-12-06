@@ -290,8 +290,22 @@ class Settings(context: Context) {
         get() = prefs.getString("summary_text", "").orEmpty()
         set(value) = prefs.edit().putString("summary_text", value).apply()
 
-    /** Conteúdo do QR de backup. Contém token e chave: tratar como senha. */
+    /** Conteúdo do QR de backup (inclui todos os perfis de IA, e-mail IMAP e voz). Contém chaves: tratar como senha. */
     fun exportPayload(): String {
+        val profiles = JSONObject().apply {
+            AiProvider.entries.forEach { p ->
+                val k = keyFor(p)
+                val m = modelFor(p)
+                val l = lightModelFor(p)
+                val t = thinkingFor(p)
+                if (k.isNotBlank() || m.isNotBlank() || l.isNotBlank() || t != AiThinking.AUTO) {
+                    put(
+                        p.name,
+                        JSONObject().put("key", k).put("model", m).put("light", l).put("thinking", t.name),
+                    )
+                }
+            }
+        }
         val json = JSONObject()
             .put("todoist", todoistToken)
             .put("days", days)
@@ -301,8 +315,14 @@ class Settings(context: Context) {
             .put("aiModel", aiModel)
             .put("aiLightModel", aiLightModel)
             .put("aiThinking", aiThinking.name)
+            .put("profiles", profiles)
             .put("detect", detectNotifications)
+            .put("groups", notifGroups)
             .put("notion", notionToken)
+            .put("mailAddr", prefs.getString("mail_address", "").orEmpty())
+            .put("mailPass", Secrets.get(prefs, "mail_password"))
+            .put("speakWidget", speakWidgetReplies)
+            .put("liveVoice", geminiLiveVoice)
             .put("name", userName)
             .put("city", city)
             .put("lat", cityLat)
@@ -321,13 +341,37 @@ class Settings(context: Context) {
         todoistToken = json.optString("todoist")
         days = json.optInt("days", 7)
         useAi = json.optBoolean("useAi")
-        aiProvider = AiProvider.entries.firstOrNull { it.name == json.optString("provider") } ?: AiProvider.CLAUDE
+        val selected = AiProvider.entries.firstOrNull { it.name == json.optString("provider") } ?: AiProvider.CLAUDE
+        aiProvider = selected
         aiKey = json.optString("aiKey")
         aiModel = json.optString("aiModel")
         aiLightModel = json.optString("aiLightModel")
         aiThinking = AiThinking.fromName(json.optString("aiThinking"))
+        json.optJSONObject("profiles")?.let { profs ->
+            AiProvider.entries.forEach { p ->
+                profs.optJSONObject(p.name)?.let { o ->
+                    Secrets.put(prefs, "ai_key_${p.name}", o.optString("key").trim())
+                    prefs.edit()
+                        .putString("ai_model_${p.name}", o.optString("model").trim())
+                        .putString("ai_light_model_${p.name}", o.optString("light").trim())
+                        .putString("ai_thinking_${p.name}", AiThinking.fromName(o.optString("thinking")).name)
+                        .apply()
+                }
+            }
+        }
         detectNotifications = json.optBoolean("detect")
+        if (json.has("groups")) notifGroups = json.optBoolean("groups")
         notionToken = json.optString("notion")
+        val mailAddr = json.optString("mailAddr").trim()
+        val mailPass = json.optString("mailPass").replace(" ", "")
+        if (mailAddr.isNotBlank() && mailPass.isNotBlank()) {
+            Secrets.put(prefs, "mail_password", mailPass)
+            prefs.edit().putString("mail_address", mailAddr)
+                .putLong("mail_generation", prefs.getLong("mail_generation", 0) + 1)
+                .remove("mail_uid").remove("mail_uid_validity").apply()
+        }
+        if (json.has("speakWidget")) speakWidgetReplies = json.optBoolean("speakWidget")
+        if (json.has("liveVoice")) geminiLiveVoice = json.optBoolean("liveVoice")
         userName = json.optString("name")
         city = json.optString("city")
         cityLat = json.optDouble("lat", 0.0)

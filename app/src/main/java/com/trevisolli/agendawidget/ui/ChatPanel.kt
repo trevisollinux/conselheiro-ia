@@ -2,6 +2,8 @@ package com.trevisolli.agendawidget.ui
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import com.trevisolli.agendawidget.VoiceActivity
 import android.content.Intent
@@ -51,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -118,10 +119,14 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
         inlineRecorder = null
     }
 
+    var resumeTick by remember { mutableIntStateOf(0) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && !busy) messages = ChatStore.all(context)
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+                if (!busy) messages = ChatStore.all(context)
+            }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) cancelRecording()
         }
         lifecycle.addObserver(observer)
@@ -149,7 +154,7 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
 
     var photoMenu by remember { mutableStateOf(false) }
 
-    /** Manda a foto para o Consigliere: a IA lê e executa (ou, sem IA, o texto lido no aparelho vira regras/lista). */
+    /** Manda a foto para o Consigliere: decodifica QR Pix (se houver), lê texto e manda para a IA/regras. */
     fun sendPhoto(load: suspend () -> android.graphics.Bitmap?) {
         val caption = input.trim()
         input = ""
@@ -160,12 +165,29 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
             if (bitmap == null) {
                 Toast.makeText(context, "Não consegui abrir a imagem", Toast.LENGTH_SHORT).show()
             } else {
-                val ocr = runCatching { com.trevisolli.agendawidget.smart.ImageReader.ocr(bitmap) }.getOrDefault("")
-                Assistant.handleImage(context, com.trevisolli.agendawidget.smart.ImageReader.toJpeg(bitmap), ocr, caption)
+                val (jpeg, extracted) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val qrs = com.trevisolli.agendawidget.smart.PdfBillReader.decodePixQrCodes(bitmap)
+                    val ocr = runCatching { com.trevisolli.agendawidget.smart.ImageReader.ocr(bitmap) }.getOrDefault("")
+                    val bytes = com.trevisolli.agendawidget.smart.ImageReader.toJpeg(bitmap)
+                    bitmap.recycle()
+                    bytes to com.trevisolli.agendawidget.smart.PdfBillReader.Extracted(ocr, qrs)
+                }
+                Assistant.handleImage(context, jpeg, extracted.text, caption, extracted.pixPayloads)
             }
             messages = ChatStore.all(context)
             busy = false
             onChanged()
+        }
+    }
+
+    val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val shareIntent = Intent(context, com.trevisolli.agendawidget.ConfirmActivity::class.java)
+                .setAction(Intent.ACTION_SEND)
+                .setType("application/pdf")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(shareIntent)
         }
     }
 
@@ -308,12 +330,15 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
             if (busy) item { Bubble(ChatMessage(fromUser = false, text = "…"), onUndo = null) }
         }
 
-        // Dicas sempre à mão, algumas a partir da sua lista ("Terminei Pagar mei").
-        // Texto copiado (ex.: mensagem do WhatsApp) vira a primeira dica: um toque e ele anota.
-        val clipboard = LocalClipboardManager.current
-        val copied = remember(messages.size) {
-            runCatching { clipboard.getText()?.text?.trim() }.getOrNull()
-                ?.takeIf { it.length in 4..1500 && messages.none { m -> m.fromUser && m.text == it } }
+        // Dicas sempre à mão. Para a área de transferência, checa só primaryClipDescription (não dispara o aviso
+        // "Consigliere colou da sua área de transferência" no Android 12+; só lê o texto se a pessoa tocar no botão!).
+        val sysClipboard = remember { context.getSystemService(ClipboardManager::class.java) }
+        var dismissedClip by remember { mutableStateOf(false) }
+        val hasClipboardText = remember(messages.size, resumeTick, dismissedClip) {
+            !dismissedClip && runCatching {
+                val desc = sysClipboard?.primaryClipDescription
+                desc != null && (desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML))
+            }.getOrDefault(false)
         }
         val tips = remember(messages.size) {
             val items = AgendaRepository.load(context).items
@@ -325,17 +350,29 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
             listOfNotNull(firstTask?.let { "Terminei ${it.title}" }) + EXAMPLES
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-            if (copied != null) {
+            if (hasClipboardText) {
                 item {
                     Text(
-                        "📋 Usar o que copiei: " + copied.lineSequence().first().take(28) + "…",
+                        "📋 Usar texto copiado",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimary,
                         maxLines = 1,
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
                             .background(MaterialTheme.colorScheme.primary)
-                            .clickable(enabled = !busy) { send(copied) }
+                            .clickable(enabled = !busy) {
+                                val pasted = runCatching {
+                                    sysClipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                                }.getOrNull()
+                                if (pasted.isNullOrBlank()) {
+                                    dismissedClip = true
+                                    Toast.makeText(context, "Não há texto na área de transferência", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    dismissedClip = true
+                                    send(pasted.take(2_500))
+                                }
+                            }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
@@ -386,6 +423,10 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
                         pickPhoto.launch(
                             androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
+                    })
+                    androidx.compose.material3.DropdownMenuItem(text = { Text("📄 Ler boleto ou PDF") }, onClick = {
+                        photoMenu = false
+                        pickPdf.launch(arrayOf("application/pdf"))
                     })
                 }
             }

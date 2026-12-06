@@ -1,6 +1,7 @@
 package com.trevisolli.agendawidget.smart
 
 import android.content.Context
+import com.trevisolli.agendawidget.data.AtomicJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -62,10 +63,9 @@ object SuggestionStore {
 
     @Synchronized
     fun all(context: Context): List<Suggestion> {
-        val f = file(context)
-        if (!f.exists()) return emptyList()
+        val raw = AtomicJson.readText(file(context)) ?: return emptyList()
         return try {
-            val arr = JSONArray(f.readText())
+            val arr = JSONArray(raw)
             List(arr.length()) { Suggestion.fromJson(arr.getJSONObject(it)) }.filterNot { expired(it) }
         } catch (e: Exception) {
             emptyList()
@@ -97,6 +97,6 @@ object SuggestionStore {
     fun remove(context: Context, id: String) = save(context, all(context).filterNot { it.id == id })
 
     private fun save(context: Context, list: List<Suggestion>) {
-        file(context).writeText(JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
+        AtomicJson.writeText(file(context), JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
     }
 }

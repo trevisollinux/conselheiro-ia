@@ -16,6 +16,9 @@ import java.util.concurrent.TimeUnit
 class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // Garante que o leitor de notificações e o IMAP continuem vivos mesmo se o sistema os derrubou.
+        com.trevisolli.agendawidget.smart.NotificationWatcher.rebind(applicationContext)
+        com.trevisolli.agendawidget.smart.MailWorker.runNow(applicationContext)
         val snapshot = AgendaRepository.refresh(applicationContext)
         AgendaWidget.push(applicationContext, snapshot)
         // O gatilho de mudança na agenda dispara uma vez só; rearma a cada execução.

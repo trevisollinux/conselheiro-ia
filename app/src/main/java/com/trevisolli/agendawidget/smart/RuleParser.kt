@@ -23,10 +23,17 @@ object RuleParser {
         "janeiro", "fevereiro", "marco", "abril", "maio", "junho",
         "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
     )
+    private val MONTHS_SHORT = listOf(
+        "jan", "fev", "mar", "abr", "mai", "jun",
+        "jul", "ago", "set", "out", "nov", "dez",
+    )
     private val KEYWORDS = Regex(
         "\\b(consulta|reuniao|exame|prova|entrega|vencimento|vence|pagar|pagamento|aniversario|encontro|" +
             "marcad[oa]|agendad[oa]|agendar|horario|compromisso|evento|aula|festa|almoco|jantar|viagem|voo|" +
-            "dentista|medic[oa]|call|meet|entrevista|prazo|lembrar|lembrete|buscar|levar)\\b",
+            "dentista|medic[oa]|call|meet|entrevista|prazo|lembrar|lembrete|buscar|levar|" +
+            "cafe|lanche|churrasco|janta|cinema|show|jogo|treino|academia|fisio|fisioterapia|terapia|psicolog[oa]|" +
+            "pediatra|veterinari[oa]|vacina|barbeiro|cabelo|salao|oficina|revisao|cartorio|reserva|ingresso|" +
+            "casamento|formatura|visita|visitar|combinar|confirmar|assinar|devolver|retirar|cortar|renovar)\\b",
     )
     private val FILLER = setOf(
         "as", "a", "na", "no", "nesta", "neste", "nessa", "nesse", "de", "da", "do", "para", "pra", "em",
@@ -58,7 +65,10 @@ object RuleParser {
         dateMatch(Regex("\\bdepois de amanha\\b")) { today.plusDays(2) }
         dateMatch(Regex("\\bamanha\\b")) { today.plusDays(1) }
         dateMatch(Regex("\\b(hoje|hj)\\b")) { today }
-        dateMatch(Regex("\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?\\b")) { m ->
+        dateMatch(Regex("\\b(20\\d{2})-(\\d{2})-(\\d{2})\\b")) { m ->
+            safeDate(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+        }
+        dateMatch(Regex("\\b(\\d{1,2})[/.\\-](\\d{1,2})(?:[/.\\-](\\d{2,4}))?\\b")) { m ->
             val day = m.groupValues[1].toInt()
             val month = m.groupValues[2].toInt()
             val yearRaw = m.groupValues[3]
@@ -69,8 +79,10 @@ object RuleParser {
             }
             safeDate(year, month, day)?.let { d -> if (yearRaw.isEmpty() && d.isBefore(today)) d.plusYears(1) else d }
         }
-        dateMatch(Regex("\\b(?:dia )?(\\d{1,2}) de (${MONTHS.joinToString("|")})\\b")) { m ->
-            val d = safeDate(today.year, MONTHS.indexOf(m.groupValues[2]) + 1, m.groupValues[1].toInt())
+        dateMatch(Regex("\\b(?:dia )?(\\d{1,2})\\s*(?:de\\s+|/)?(${MONTHS.joinToString("|")}|${MONTHS_SHORT.joinToString("|")})\\.?\\b")) { m ->
+            val token = m.groupValues[2]
+            val month = (MONTHS.indexOf(token).takeIf { it >= 0 } ?: MONTHS_SHORT.indexOf(token)) + 1
+            val d = safeDate(today.year, month, m.groupValues[1].toInt())
             if (d != null && d.isBefore(today)) d.plusYears(1) else d
         }
         dateMatch(Regex("\\bdia (\\d{1,2})\\b")) { m ->
@@ -81,14 +93,17 @@ object RuleParser {
         dateMatch(
             Regex(
                 "\\b(?:(proxim[ao]|nest[ae]|ness[ae]|na|no)\\s+)?(segunda|terca|quarta|quinta|sexta|sabado|domingo)" +
-                    "(?:[- ]feira)?(\\s+que\\s+vem)?\\b",
+                    "(?:[- ]feira)?(\\s+que\\s+vem|\\s+agora)?\\b",
             ),
         ) { m ->
             val dow = WEEKDAYS.getValue(m.groupValues[2])
-            val next = m.groupValues[1].startsWith("proxim") || m.groupValues[3].isNotEmpty()
+            val next = m.groupValues[1].startsWith("proxim") || m.groupValues[3].contains("vem")
             var d = today.with(TemporalAdjusters.nextOrSame(dow))
             if (next && d == today) d = d.plusWeeks(1)
             d
+        }
+        dateMatch(Regex("\\b(fim de semana|fds)\\b")) {
+            today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY))
         }
 
         var time: LocalTime? = null
@@ -99,9 +114,13 @@ object RuleParser {
             spans += m.first.range
         }
         timeMatch(Regex("\\bmeio[- ]dia\\b")) { LocalTime.NOON }
-        timeMatch(Regex("\\b(\\d{1,2})(?::|h)(\\d{2})\\b")) { m -> safeTime(m.groupValues[1].toInt(), m.groupValues[2].toInt()) }
+        timeMatch(Regex("\\bmeia[- ]noite\\b")) { LocalTime.MIDNIGHT }
+        timeMatch(Regex("\\b(\\d{1,2})(?::|h)(\\d{2})(?:min)?\\b")) { m -> safeTime(m.groupValues[1].toInt(), m.groupValues[2].toInt()) }
+        timeMatch(Regex("\\b(\\d{1,2})\\s+e\\s+meia\\b")) { m -> safeTime(m.groupValues[1].toInt(), 30) }
         timeMatch(Regex("\\b(\\d{1,2})\\s?(?:h|hs|hrs|horas)\\b")) { m -> safeTime(m.groupValues[1].toInt(), 0) }
-        timeMatch(Regex("\\b(?:as|a partir das|pelas)\\s+(\\d{1,2})\\b(?!/)")) { m -> safeTime(m.groupValues[1].toInt(), 0) }
+        timeMatch(Regex("\\b(?:as|a partir das|pelas|la pelas|umas|por volta das)\\s+(\\d{1,2})\\b(?![/\\-])")) { m ->
+            safeTime(m.groupValues[1].toInt(), 0)
+        }
 
         // "3 da tarde", "8 da noite"
         val t = time

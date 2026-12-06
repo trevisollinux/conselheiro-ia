@@ -74,9 +74,9 @@ object Assistant {
     }
 
     /** Áudio gravado no app: a IA transcreve e já executa. Se a IA estiver fora, guarda e tenta depois. */
-    suspend fun handleAudio(context: Context, audio: ByteArray, mime: String): ChatMessage = withContext(Dispatchers.IO) {
+    suspend fun handleAudio(context: Context, audio: ByteArray, mime: String, quickVoice: Boolean = false): ChatMessage = withContext(Dispatchers.IO) {
         try {
-            hear(context, audio, mime)
+            hear(context, audio, mime, quickVoice = quickVoice)
         } catch (e: java.io.IOException) {
             VoiceQueue.add(context, audio, mime)
             ChatStore.add(context, ChatMessage(fromUser = true, text = "🎤 (áudio guardado)"))
@@ -103,7 +103,7 @@ object Assistant {
         if (s.aiProvider == AiProvider.OPENAI) {
             val text = AiClient.transcribeOpenAi(s.keyFor(AiProvider.OPENAI), audio, "voz.m4a", mime)
             if (text.isBlank()) throw IllegalStateException("não ouvi nada")
-            process(context, "🎤 $text", text, null, onFarewell = onFarewell, allowPersonalActions = allowPersonalActions)
+            process(context, "🎤 $text", text, null, onFarewell = onFarewell, quickVoice = quickVoice, allowPersonalActions = allowPersonalActions)
         } else {
             process(context, null, null, audio to mime, onFarewell = onFarewell, quickVoice = quickVoice, allowPersonalActions = allowPersonalActions)
         }
@@ -139,32 +139,41 @@ object Assistant {
     }
 
     /** Fala já transcrita no aparelho: IA se estiver no ar, senão as regras. */
-    suspend fun handleSpoken(context: Context, text: String): ChatMessage = withContext(Dispatchers.IO) {
-        process(context, "🎤 $text", text, null)
+    suspend fun handleSpoken(context: Context, text: String, quickVoice: Boolean = false): ChatMessage = withContext(Dispatchers.IO) {
+        process(context, "🎤 $text", text, null, quickVoice = quickVoice)
     }
 
     /**
-     * Foto (lista escrita à mão, print, convite, receita…): a IA lê e executa como se fosse texto.
-     * Sem IA, o texto é lido no aparelho (ML Kit) e passa pelas regras; várias linhas viram uma lista.
+     * Foto (lista escrita à mão, print, convite, receita, boleto com QR Pix…): a IA lê e executa como se fosse texto.
+     * Sem IA, o texto e os QR Codes são lidos no aparelho e passam pelas regras; várias linhas viram uma lista.
      */
-    suspend fun handleImage(context: Context, jpeg: ByteArray, ocr: String, caption: String = ""): ChatMessage = withContext(Dispatchers.IO) {
+    suspend fun handleImage(
+        context: Context, jpeg: ByteArray, ocr: String, caption: String = "", pixPayloads: List<String> = emptyList(),
+    ): ChatMessage = withContext(Dispatchers.IO) {
         val shown = "📷 Imagem" + if (caption.isNotBlank()) ": $caption" else ""
+        val qrHint = if (pixPayloads.isNotEmpty()) {
+            "\nQR Code Pix decodificado na imagem: " + pixPayloads.joinToString(" | ")
+        } else ""
+        val combinedOcr = (ocr.trim() + qrHint).trim()
+        // Se já houver boleto ou QR Code Pix na foto, registra também em Contas a pagar imediatamente.
+        if (combinedOcr.isNotBlank()) {
+            Bills.scan(context, combinedOcr, caption.ifBlank { "Foto na conversa" }, System.currentTimeMillis(), null, allowTextRequest = true)
+        }
         val settings = Settings(context)
         if (settings.aiReady) {
             try {
-                return@withContext process(context, shown, caption, null, jpeg)
+                return@withContext process(context, shown, (caption + qrHint).trim(), null, jpeg)
             } catch (e: Exception) {
                 // segue para o modo automático abaixo
             }
         }
-        val text = ocr.trim()
-        if (text.isBlank()) {
+        if (combinedOcr.isBlank()) {
             ChatStore.add(context, ChatMessage(fromUser = true, text = shown))
-            val answer = ChatMessage(fromUser = false, text = "Não consegui ler texto nessa imagem. Tente uma foto mais nítida e de frente.")
+            val answer = ChatMessage(fromUser = false, text = "Não consegui ler texto nem QR Code nessa imagem. Tente uma foto mais nítida e de frente.")
             ChatStore.add(context, answer)
             return@withContext answer
         }
-        process(context, shown, text, null)
+        process(context, shown, combinedOcr, null)
     }
 
     /** Processa uma mensagem do usuário e devolve a resposta (já salva no histórico). */
@@ -201,14 +210,14 @@ object Assistant {
             Plan(null, emptyList())
         } else if (settings.aiLightReady || settings.aiReady) {
             try {
-                val first = aiPlan(context, text, items, history)
+                val first = aiPlan(context, text, items, history, quickVoice = quickVoice)
                 val lookups = first.actions.filterIsInstance<Action.ReadEmail>()
                 if (lookups.isEmpty()) {
                     first
                 } else {
                     // 2º passo: a IA pediu o texto completo; busca e pergunta de novo já com ele.
                     val found = lookups.take(2).joinToString("\n") { lookupMessages(context, it.query) }
-                    aiPlan(context, text, items, history, extra = found)
+                    aiPlan(context, text, items, history, extra = found, quickVoice = quickVoice)
                         .let { p -> p.copy(actions = p.actions.filterNot { it is Action.ReadEmail }) }
                 }
             } catch (e: Exception) {
@@ -668,6 +677,12 @@ object Assistant {
         RegexOption.IGNORE_CASE,
     )
 
+    private val MESSAGE_CONTEXT_HINT = Regex(
+        "\\b(e-?mail|gmail|outlook|caixa|mensage[mn]s?|whats|zap|telegram|notifica|chegou|mandou|enviou|escreveu|responde|responder|boleto|conta|pix|fatura|rastreio|encomenda)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FREE_SLOTS_HINT = Regex("\\b(livre|hor[aá]rio vago|encaixar|dispon[ií]vel|tarde livre|manh[aã] livre)\\b", RegexOption.IGNORE_CASE)
+
     /** Pergunta ou papo (vai no modelo principal e pode responder mais por extenso); o resto é comando. */
     internal fun isConversation(text: String): Boolean {
         val t = text.trim()
@@ -685,31 +700,43 @@ object Assistant {
     ): Plan {
         val s = Settings(context)
         val today = LocalDate.now()
-        // Só em pergunta de texto/voz: puxa os e-mails novos na hora (a conversa não depende do worker de 30 min).
-        if (audio == null && image == null && !meeting) MailSource.peek(context)
         val conversational = audio == null && image == null && !meeting && isConversation(text)
+        val mentionsMessages = audio != null || MESSAGE_CONTEXT_HINT.containsMatchIn(text)
+        val includeInbox = extra != null || mentionsMessages || (!quickVoice && conversational)
+        // Na conversa por voz rápida não trava esperando conexão IMAP, exceto se a pessoa pedir e-mail explicitamente.
+        if (!meeting && image == null && audio == null && (!quickVoice || text.contains("mail", ignoreCase = true))) {
+            if (includeInbox) MailSource.peek(context)
+        }
+        val maxItems = if (quickVoice) 18 else 40
+        val recentHistory = if (quickVoice) history.takeLast(6) else history
         val prompt = buildString {
             append("Hoje é ${today.dayOfWeek.getDisplayName(TextStyle.FULL, locale)}, $today, ${LocalTime.now().format(hhmm)}. ")
             append("Fuso ${ZoneId.systemDefault().id}.\n")
             if (s.userName.isNotBlank()) append("O usuário se chama ${s.userName}.\n")
             append("Agenda e tarefas (atrasadas e próximos dias):\n")
-            items.take(40).forEach { append("- ${it.title} (${Format.subtitle(it)})\n") }
+            items.take(maxItems).forEach { append("- ${it.title} (${Format.subtitle(it)})\n") }
             if (items.isEmpty()) append("(vazia)\n")
             WeatherSource.load(context)?.let {
                 appendLine(WeatherSource.forecastLine(it))
                 appendLine(WeatherSource.dailyForecastLine(it))
             }
-            append(InboxStore.promptBlock(InboxStore.recent(context, hours = 24)))
-            if (MailSource.configured(context)) append("E-mail (IMAP): ${MailSource.statusLine(context)}\n")
-            append(Memory.promptBlock(context))
-            append(Slots.freeBlock(items))
-            if (extra != null) {
-                append("RESULTADO DA BUSCA que você pediu (texto completo; responda com base nele, não peça read_email de novo):\n")
-                append(extra).append("\n")
+            if (includeInbox) {
+                val inboxBlock = InboxStore.promptBlock(InboxStore.recent(context, hours = 24))
+                if (inboxBlock.isNotBlank()) {
+                    append("<mensagens_referencia>\n").append(inboxBlock).append("</mensagens_referencia>\n")
+                }
+                if (MailSource.configured(context)) append("E-mail (IMAP): ${MailSource.statusLine(context)}\n")
             }
-            if (history.isNotEmpty()) {
+            append(Memory.promptBlock(context))
+            if (!quickVoice || FREE_SLOTS_HINT.containsMatchIn(text)) append(Slots.freeBlock(items))
+            if (extra != null) {
+                append("<resultado_busca_referencia>\n")
+                append("Texto completo pedido por você (responda com base nele, sem pedir read_email de novo):\n")
+                append(extra).append("\n</resultado_busca_referencia>\n")
+            }
+            if (recentHistory.isNotEmpty()) {
                 append("Conversa recente:\n")
-                history.forEach { append(if (it.fromUser) "Usuário: " else "Você: ").append(it.text.take(400)).append("\n") }
+                recentHistory.forEach { append(if (it.fromUser) "Usuário: " else "Você: ").append(it.text.take(320)).append("\n") }
             }
             when {
                 meeting -> append(
@@ -718,24 +745,31 @@ object Assistant {
                         "(quem faz o quê e até quando); números, endereços e valores citados. Em actions, crie os eventos e " +
                         "tarefas dos combinados que são do usuário. Não inclua heard.",
                 )
-                audio != null -> append("Nova mensagem do usuário: no ÁUDIO anexo (pt-BR).")
+                audio != null -> {
+                    if (quickVoice) append("Modo voz rápida: responda em 1 a 2 frases faladas, naturais e sem emojis. ")
+                    append("Nova mensagem do usuário: no ÁUDIO anexo (pt-BR).")
+                }
                 image != null -> append(
                     "Nova mensagem do usuário: a IMAGEM anexa (foto de lista escrita à mão, print, convite, receita, conta…). " +
                         "Transcreva o essencial no reply e faça o que a pessoa pediu; uma lista de itens vira create_task com subtasks. Se data, hora, valor ou destinatário forem ilegíveis ou ambíguos, explique o trecho e peça confirmação sem criar a ação afetada. " +
-                        if (text.isNotBlank()) "Legenda da pessoa: $text" else "",
+                        if (text.isNotBlank()) "Contexto/QR lido da foto: $text" else "",
                 )
                 else -> {
-                    if (conversational) append(
-                        "Esta mensagem é uma CONVERSA (pergunta, dúvida ou pedido de opinião), não só um comando: " +
-                            "responda de forma completa e útil, com raciocínio e opinião própria como um bom conselheiro, " +
-                            "em até ~6 frases curtas (ignore o limite de 2 frases), usando a agenda, as mensagens e a memória. " +
-                            "Só crie ações se a pessoa pedir.\n",
-                    )
+                    if (quickVoice) {
+                        append("Modo conversa por voz: responda de forma falada, direta e natural em até 2 frases curtas, sem emojis nem símbolos.\n")
+                    } else if (conversational) {
+                        append(
+                            "Esta mensagem é uma CONVERSA (pergunta, dúvida ou pedido de opinião), não só um comando: " +
+                                "responda de forma completa e útil, com raciocínio e opinião própria como um bom conselheiro, " +
+                                "em até ~6 frases curtas (ignore o limite de 2 frases), usando a agenda, as mensagens e a memória. " +
+                                "Só crie ações se a pessoa pedir.\n",
+                        )
+                    }
                     append("Nova mensagem do usuário: ").append(text)
                 }
             }
         }
-        // Comando simples vai no modelo leve (rápido, cota maior); conversa e mídia vão no principal.
+        // Na voz rápida usa sempre o modelo leve com zero thinking (resposta em <1s e custo ~20x menor).
         val provider = s.aiProvider
         val media = audio != null || image != null
         val main = s.effectiveModelFor(provider)
@@ -747,15 +781,21 @@ object Assistant {
             AiClient.pausedUntil(light) == 0L -> light
             else -> main
         }
+        val chosenThinking = when {
+            quickVoice -> AiThinking.NONE
+            media || conversational || model != light -> s.thinkingFor(provider)
+            else -> AiThinking.NONE
+        }
         val raw = AiClient.complete(
             provider, s.keyFor(provider), model, SYSTEM, prompt, jpeg = image, audio = audio,
-            thinking = if (!quickVoice && (media || conversational || model != light)) s.thinkingFor(provider) else AiThinking.LOW,
+            thinking = chosenThinking,
             fastTimeoutMs = when {
                 meeting -> 240_000
-                quickVoice -> 30_000
+                quickVoice -> 20_000
                 conversational || media -> 60_000
                 else -> 20_000
             },
+            jsonResponse = true,
         )
         val json = AiClient.extractJson(raw) ?: return Plan(raw.take(400), emptyList())
         val actions = mutableListOf<Action>()

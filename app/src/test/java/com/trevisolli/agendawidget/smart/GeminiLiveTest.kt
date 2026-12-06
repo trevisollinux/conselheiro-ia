@@ -18,7 +18,10 @@ class GeminiLiveTest {
     @Test fun sessoesBloqueadasOferecemApenasFuncoesPublicas() {
         val locked = names(personal = false)
         assertEquals(setOf("consultar_previsao", GeminiLiveTools.END), locked)
-        assertEquals(locked + setOf("consultar_agenda", "buscar_mensagens"), names(personal = true))
+        assertEquals(
+            locked + setOf("consultar_agenda", "buscar_mensagens", "criar_evento", "criar_tarefa", "guardar_memoria"),
+            names(personal = true),
+        )
     }
 
     private fun names(personal: Boolean): Set<String> {

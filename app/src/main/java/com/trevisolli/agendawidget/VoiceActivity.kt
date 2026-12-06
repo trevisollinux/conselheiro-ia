@@ -111,6 +111,10 @@ class VoiceActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         conversation = intent.getBooleanExtra(EXTRA_CONVERSATION, false)
+        // Pré-aquece o motor de voz do aparelho na abertura para responder sem atraso de inicialização (~800ms).
+        if ((conversation || Settings(this).speakWidgetReplies) && !GeminiVoice.isConfigured(this)) {
+            spoken = SpokenReply(this)
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             start()
         } else {
@@ -241,7 +245,7 @@ class VoiceActivity : ComponentActivity() {
             speak(VoiceConversation.GOODBYE) { finish() }
             return
         }
-        think { Assistant.handleSpoken(it, request) }
+        think { Assistant.handleSpoken(it, request, quickVoice = true) }
     }
 
     private fun sendAudio() {
@@ -254,12 +258,12 @@ class VoiceActivity : ComponentActivity() {
             return
         }
         if (!conversation) {
-            think { Assistant.handleAudio(it, audio, r.mime) }
+            think { Assistant.handleAudio(it, audio, r.mime, quickVoice = true) }
             return
         }
         val farewell = java.util.concurrent.atomic.AtomicBoolean()
         think(shouldClose = { farewell.get() }) {
-            Assistant.hear(it, audio, r.mime, onFarewell = { farewell.set(true) })
+            Assistant.hear(it, audio, r.mime, onFarewell = { farewell.set(true) }, quickVoice = true)
         }
     }
 
@@ -293,7 +297,7 @@ class VoiceActivity : ComponentActivity() {
         replyJob?.cancel()
         replyJob = lifecycleScope.launch {
             if (customVoice && GeminiVoice.isConfigured(this@VoiceActivity)) {
-                val delivered = GeminiVoice.speak(this@VoiceActivity, text) { !isFinishing }
+                val delivered = GeminiVoice.speak(this@VoiceActivity, text, stream = true) { !isFinishing }
                 speaking = false
                 speechFailed = !delivered
                 done(delivered)

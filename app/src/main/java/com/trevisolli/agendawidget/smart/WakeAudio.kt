@@ -7,7 +7,7 @@ import kotlin.math.sqrt
 /** PCM no formato aceito pelo Gemini depois de detectar a palavra localmente. */
 internal object WakeAudio {
     const val RATE = 16_000
-    const val END_SILENCE_MS = 700L
+    const val END_SILENCE_MS = 520L
     const val FRAME = 1_600
 
     fun isSpeech(pcm: ShortArray, count: Int, noise: Double): Boolean {
@@ -66,9 +66,31 @@ internal class WakeBuffer(capacity: Int = WakeAudio.RATE * 10) {
 
     fun pcm(): ByteArray {
         val start = (end - size + samples.size) % samples.size
-        if (start + size <= samples.size) return WakeAudio.pcm(samples.copyOfRange(start, start + size), size)
-        val ordered = samples.copyOfRange(start, samples.size) + samples.copyOfRange(0, end)
-        return WakeAudio.pcm(ordered, size)
+        val ordered = if (start + size <= samples.size) {
+            samples.copyOfRange(start, start + size)
+        } else {
+            samples.copyOfRange(start, samples.size) + samples.copyOfRange(0, end)
+        }
+        // Corta o silêncio acumulado antes da fala (mantém 250 ms de margem) para enviar ~5x menos áudio à API.
+        var firstSpeech = 0
+        val step = WakeAudio.FRAME
+        var i = 0
+        while (i + step <= ordered.size) {
+            var energy = 0.0
+            for (k in i until i + step) {
+                val v = ordered[k].toDouble()
+                energy += v * v
+            }
+            if (sqrt(energy / step) > 120.0) {
+                firstSpeech = (i - WakeAudio.RATE / 4).coerceAtLeast(0)
+                break
+            }
+            i += step
+        }
+        val trimmed = if (firstSpeech > 0 && ordered.size - firstSpeech >= WakeAudio.RATE / 2) {
+            ordered.copyOfRange(firstSpeech, ordered.size)
+        } else ordered
+        return WakeAudio.pcm(trimmed, trimmed.size)
     }
 
     fun clear() {

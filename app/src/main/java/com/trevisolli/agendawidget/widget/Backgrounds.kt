@@ -73,7 +73,14 @@ object Backgrounds {
     ): LandscapeRenderer.Result? {
         val file = ArtSource.imageFile(context)
         if (!file.exists()) return null
-        val src = BitmapFactory.decodeFile(file.path) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        val targetSide = maxOf(w, h, 512)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetSide && bounds.outHeight / (sample * 2) >= targetSide) {
+            sample *= 2
+        }
+        val src = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), corner, corner, Path.Direction.CW) })

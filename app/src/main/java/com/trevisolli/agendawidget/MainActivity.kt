@@ -40,6 +40,7 @@ import com.trevisolli.agendawidget.widget.LandscapeArt
 import com.trevisolli.agendawidget.ui.ConsigliereTheme
 import com.trevisolli.agendawidget.ui.AgendaTab
 import com.trevisolli.agendawidget.ui.ChatPanel
+import com.trevisolli.agendawidget.ui.TodayTab
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -81,11 +82,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -209,14 +212,28 @@ class MainActivity : ComponentActivity() {
         var groups by remember { mutableStateOf(settings.notifGroups) }
         var notionToken by remember { mutableStateOf(settings.notionToken) }
         var suggestionsVersion by remember { mutableStateOf(0) }
-        var showAllSuggestions by remember { mutableStateOf(false) }
-        val suggestions = remember(resumeCount, snapshot, suggestionsVersion) { SuggestionStore.all(this) }
-        val parcels = remember(resumeCount, snapshot, suggestionsVersion) { com.trevisolli.agendawidget.smart.Parcels.all(this) }
-        val birthdays = remember(resumeCount) { com.trevisolli.agendawidget.smart.Birthdays.on(this) }
-        val bills = remember(resumeCount, snapshot, suggestionsVersion) { com.trevisolli.agendawidget.smart.Bills.all(this) }
+        val suggestions by produceState(emptyList<com.trevisolli.agendawidget.smart.Suggestion>(), resumeCount, snapshot, suggestionsVersion) {
+            value = withContext(Dispatchers.IO) { SuggestionStore.all(this@MainActivity) }
+        }
+        val parcels by produceState(emptyList<com.trevisolli.agendawidget.smart.Parcels.Parcel>(), resumeCount, snapshot, suggestionsVersion) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Parcels.all(this@MainActivity) }
+        }
+        val birthdays by produceState(emptyList<com.trevisolli.agendawidget.smart.Birthdays.Bday>(), resumeCount) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Birthdays.on(this@MainActivity) }
+        }
+        val bills by produceState(emptyList<com.trevisolli.agendawidget.smart.Bills.Bill>(), resumeCount, snapshot, suggestionsVersion) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Bills.all(this@MainActivity) }
+        }
+        val waitingAudio by produceState(0, resumeCount, snapshot) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.VoiceQueue.pending(this@MainActivity).size }
+        }
         var placesVersion by remember { mutableStateOf(0) }
-        val savedPlaces = remember(resumeCount, placesVersion) { com.trevisolli.agendawidget.smart.Places.places(this) }
-        val placeReminders = remember(resumeCount, placesVersion) { com.trevisolli.agendawidget.smart.Places.reminders(this) }
+        val savedPlaces by produceState(emptyList<com.trevisolli.agendawidget.smart.Places.Place>(), resumeCount, placesVersion) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Places.places(this@MainActivity) }
+        }
+        val placeReminders by produceState(emptyList<com.trevisolli.agendawidget.smart.Places.Reminder>(), resumeCount, placesVersion) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Places.reminders(this@MainActivity) }
+        }
         var fineOk by remember(resumeCount) { mutableStateOf(com.trevisolli.agendawidget.smart.Places.hasFine(this)) }
         val bgOk = remember(resumeCount, fineOk) { com.trevisolli.agendawidget.smart.Places.hasBackground(this) }
         var bgDisclosure by remember { mutableStateOf(false) }
@@ -1175,204 +1192,38 @@ class MainActivity : ComponentActivity() {
 
                     }
 
-                    tab == 0 -> Column(
-                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-            // Atalho visível para as Configurações enquanto falta permissão importante.
-            val missing = listOfNotNull(
-                "ler a agenda".takeIf { !calendarGranted },
-                "criar eventos".takeIf { !canWriteCalendar },
-                "Todoist".takeIf { settings.todoistToken.isBlank() },
-            )
-            if (missing.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable { inSettings = true },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                ) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("🎩", style = MaterialTheme.typography.headlineSmall)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Vamos terminar de configurar?", fontWeight = FontWeight.Bold)
-                            Text(missing.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text("Abrir ›", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            val waitingAudio = remember(resumeCount, snapshot) { com.trevisolli.agendawidget.smart.VoiceQueue.pending(this@MainActivity).size }
-            if (waitingAudio > 0) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                ) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "⏳ " + if (waitingAudio == 1) "1 áudio esperando a IA" else "$waitingAudio áudios esperando a IA",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        TextButton(onClick = {
+                    tab == 0 -> TodayTab(
+                        snapshot = snapshot,
+                        briefings = briefings,
+                        doneNow = doneNow.values.toList(),
+                        toggling = toggling,
+                        busy = busy,
+                        briefBusy = briefBusy,
+                        missingSetup = listOfNotNull(
+                            "ler a agenda".takeIf { !calendarGranted },
+                            "criar eventos".takeIf { !canWriteCalendar },
+                            "Todoist".takeIf { settings.todoistToken.isBlank() },
+                        ),
+                        waitingAudio = waitingAudio,
+                        bills = bills,
+                        birthdays = birthdays,
+                        parcels = parcels,
+                        suggestions = suggestions,
+                        onOpenSettings = { inSettings = true },
+                        onRetryAudio = {
                             com.trevisolli.agendawidget.smart.VoiceQueue.schedule(this@MainActivity, now = true)
                             scope.launch { snackbar.showSnackbar("Tentando de novo…") }
-                        }) { Text("Tentar agora") }
-                    }
-                }
-            }
-
-            DayCard(
-                snapshot = snapshot,
-                briefings = briefings,
-                doneNow = doneNow.values.toList(),
-                toggling = toggling,
-                busy = briefBusy,
-                onPrepare = {
-                    briefNow(if (java.time.LocalTime.now().hour < 15) Briefing.Slot.MORNING else Briefing.Slot.EVENING)
-                },
-                onToggle = { item, done -> toggleTask(item, done) },
-                onOpen = { detail = it },
-            )
-
-            OutlinedButton(
-                onClick = { startActivity(VoiceActivity.conversationIntent(this@MainActivity)) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("🎤 Conversar por voz") }
-
-            androidx.compose.material3.OutlinedButton(
-                onClick = { startActivity(Intent(this@MainActivity, MeetingActivity::class.java)) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("🎙️ Gravar conversa ou reunião") }
-
-            if (bills.isNotEmpty()) {
-                Section("💸 Contas a pagar") {
-                    bills.sortedBy { it.due ?: java.time.LocalDate.MAX }.forEach { b ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                com.trevisolli.agendawidget.smart.Bills.label(b),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                                color = if (b.due != null && b.due.isBefore(java.time.LocalDate.now().plusDays(1))) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                            )
-                            if (b.code.isNotBlank()) {
-                                TextButton(onClick = {
-                                    com.trevisolli.agendawidget.smart.QuickActions.launch(
-                                        this@MainActivity,
-                                        com.trevisolli.agendawidget.smart.QuickAction(com.trevisolli.agendawidget.smart.QuickAction.COPY, "", b.code),
-                                    )
-                                }) { Text(if (com.trevisolli.agendawidget.smart.Bills.isPix(b)) "Copiar Pix" else "Copiar") }
-                            }
-                            TextButton(onClick = {
-                                startActivity(Intent(this@MainActivity, ConfirmActivity::class.java)
-                                    .putExtra(ConfirmActivity.EXTRA_BILL_ID, b.id))
-                            }) { Text("Lembrar") }
-                            IconButton(onClick = {
-                                com.trevisolli.agendawidget.smart.Bills.remove(this@MainActivity, b.id)
-                                suggestionsVersion++
-                            }) { Text("✓", color = MaterialTheme.colorScheme.primary) }
-                        }
-                    }
-                    Text("✓ = paga (sai da lista)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
-            if (birthdays.isNotEmpty()) {
-                Section("🎂 Aniversários hoje") {
-                    birthdays.forEach { b ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                b.name + (b.age?.let { " · $it anos" } ?: ""),
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = {
-                                com.trevisolli.agendawidget.smart.QuickActions.launch(
-                                    this@MainActivity,
-                                    com.trevisolli.agendawidget.smart.QuickAction(
-                                        com.trevisolli.agendawidget.smart.QuickAction.WHATSAPP, "", b.name,
-                                        com.trevisolli.agendawidget.smart.Birthdays.greeting(b),
-                                    ),
-                                )
-                            }) { Text("🎉 Parabéns") }
-                        }
-                    }
-                }
-            }
-
-            if (parcels.isNotEmpty()) {
-                Section("📦 Encomendas") {
-                    parcels.forEach { p ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(p.code, style = MaterialTheme.typography.titleSmall)
-                                Text(p.origin, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                            TextButton(onClick = {
-                                com.trevisolli.agendawidget.smart.QuickActions.launch(
-                                    this@MainActivity,
-                                    com.trevisolli.agendawidget.smart.QuickAction(com.trevisolli.agendawidget.smart.QuickAction.TRACK, "", p.code),
-                                )
-                            }) { Text("Rastrear") }
-                            IconButton(onClick = {
-                                com.trevisolli.agendawidget.smart.Parcels.remove(this@MainActivity, p.code)
-                                suggestionsVersion++
-                            }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        }
-                    }
-                }
-            }
-
-            if (suggestions.isNotEmpty()) {
-                Section("📌 Sugestões para revisar") {
-                    // Mostra 3; o resto fica a um toque. Cada uma some com ✕.
-                    val shown = if (showAllSuggestions) suggestions else suggestions.take(3)
-                    shown.forEach { s ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(
-                                Modifier.weight(1f).clickable {
-                                    startActivity(
-                                        Intent(this@MainActivity, ConfirmActivity::class.java)
-                                            .putExtra(ConfirmActivity.EXTRA_SUGGESTION_ID, s.id),
-                                    )
-                                }.padding(vertical = 6.dp),
-                            ) {
-                                Text(s.title, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    listOfNotNull(Format.suggestionWhen(s.date, s.time), s.origin).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                            IconButton(onClick = {
-                                SuggestionStore.remove(this@MainActivity, s.id)
-                                suggestionsVersion++
-                                refresh()
-                            }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        }
-                    }
-                    Row {
-                        if (suggestions.size > 3) {
-                            TextButton(onClick = { showAllSuggestions = !showAllSuggestions }) {
-                                Text(if (showAllSuggestions) "Mostrar menos" else "Ver todas (${suggestions.size})")
-                            }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = {
-                            SuggestionStore.clear(this@MainActivity)
+                        },
+                        onPrepareDay = {
+                            briefNow(if (java.time.LocalTime.now().hour < 15) Briefing.Slot.MORNING else Briefing.Slot.EVENING)
+                        },
+                        onToggleTask = { item, done -> toggleTask(item, done) },
+                        onOpenItem = { detail = it },
+                        onListsChanged = { alsoRefresh ->
                             suggestionsVersion++
-                            refresh()
-                        }) { Text("Limpar todas") }
-                    }
-                }
-            }
-            Text(
-                "Atualizado às ${Format.updatedAt(snapshot.updatedAt)}" + if (busy) " · atualizando…" else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-                    }
+                            if (alsoRefresh) refresh()
+                        },
+                    )
 
                     tab == 1 -> AgendaTab(
                         snapshot = snapshot,
@@ -1404,6 +1255,11 @@ class MainActivity : ComponentActivity() {
         detail?.let { item -> com.trevisolli.agendawidget.ui.ItemDetail(item, onDismiss = { detail = null }) }
 
         showQr?.let { bmp ->
+            // Bloqueia captura de tela enquanto o QR com as chaves está visível.
+            DisposableEffect(Unit) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+            }
             AlertDialog(
                 onDismissRequest = { showQr = null },
                 confirmButton = { TextButton(onClick = { showQr = null }) { Text("Fechar") } },
@@ -1423,188 +1279,6 @@ class MainActivity : ComponentActivity() {
             if (matrix[i % size, i / size]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
         }
         return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-    }
-
-    /** O Consigliere "falando" o resumo do dia, com a lista de hoje para marcar logo abaixo. */
-    @Composable
-    private fun DayCard(
-        snapshot: Snapshot,
-        briefings: List<Briefing.Entry>,
-        doneNow: List<AgendaItem>,
-        toggling: String?,
-        busy: Boolean,
-        onPrepare: () -> Unit,
-        onToggle: (AgendaItem, Boolean) -> Unit,
-        onOpen: (AgendaItem) -> Unit = {},
-    ) {
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        fun dateOf(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
-        val brief = briefings.firstOrNull { dateOf(it.time) == today }
-        val doneIds = doneNow.mapNotNull { it.taskId }.toSet()
-        val dayItems = snapshot.items.filter { it.overdue || dateOf(it.startMillis) == today }
-        val tasks = dayItems.filter { it.source != Source.CALENDAR && it.taskId !in doneIds }
-        val events = dayItems.filter { it.source == Source.CALENDAR }
-        val overdue = tasks.count { it.overdue }
-        val hhmm = DateTimeFormatter.ofPattern("HH:mm")
-        val locale = java.util.Locale("pt", "BR")
-        val name = Settings(this).userName
-        val hour = java.time.LocalTime.now().hour
-        val hello = when (hour) {
-            in 5..11 -> "Buongiorno"
-            in 12..17 -> "Buon pomeriggio"
-            else -> "Buonasera"
-        } + if (name.isNotBlank()) ", $name" else ""
-        val weather = WeatherSource.load(this)
-
-        // Cabeçalho: mascote + saudação
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-            Image(painterResource(R.drawable.mascot), contentDescription = null, modifier = Modifier.size(72.dp))
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(hello, style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    today.format(DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", locale)).replaceFirstChar { it.uppercase() } +
-                        (weather?.let { " · ${it.label}" } ?: ""),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        // Conselho do dia
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        ) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "✦ CONSELHO DO DIA" + (brief?.let { " · ${it.slot.label.lowercase()}" } ?: ""),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                val advice = brief?.text ?: snapshot.summary.ifBlank { "Ainda não preparei o resumo de hoje." }
-                Text(
-                    advice,
-                    // Texto longo (resumo da manhã) em corpo normal; frase curta em destaque.
-                    style = if (advice.length > 120) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                Button(
-                    onClick = onPrepare,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                ) { Text(if (busy) "Escrevendo…" else if (brief == null) "Preparar meu dia" else "Conversar de novo") }
-            }
-        }
-
-        // Números do dia em pílulas coloridas
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Pill("${events.size}", if (events.size == 1) "evento" else "eventos", Color(0xFFE6E0F5), Modifier.weight(1f))
-            Pill("${tasks.size - overdue}", if (tasks.size - overdue == 1) "tarefa" else "tarefas", Color(0xFFFCE3CF), Modifier.weight(1f))
-            if (overdue > 0) Pill("$overdue", if (overdue == 1) "atrasada" else "atrasadas", Color(0xFFF6D9D4), Modifier.weight(1f))
-            else Pill("${doneNow.size}", if (doneNow.size == 1) "feita" else "feitas", Color(0xFFD9EEDF), Modifier.weight(1f))
-        }
-
-        // Para hoje
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Para hoje", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
-                if (tasks.isEmpty() && events.isEmpty() && doneNow.isEmpty()) {
-                    Text(
-                        "Nada pendente. Aproveite o dia 🍃",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-                events.forEach { e ->
-                    ItemRowCard(tint = Color(e.color).copy(alpha = 0.14f), onClick = { onOpen(e) }) {
-                        Box(
-                            Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(Color(e.color).copy(alpha = 0.25f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (e.dateOnly) "dia" else Instant.ofEpochMilli(e.startMillis).atZone(zone).format(hhmm),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(e.title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                            Text("Agenda", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                tasks.forEach { t ->
-                    ItemRowCard(
-                        tint = if (t.overdue) MaterialTheme.colorScheme.error.copy(alpha = 0.08f) else MaterialTheme.colorScheme.background,
-                        onClick = { onOpen(t) },
-                    ) {
-                        Checkbox(
-                            checked = false,
-                            enabled = toggling != t.taskId && t.taskId != null,
-                            onCheckedChange = { onToggle(t, true) },
-                            colors = CheckboxDefaults.colors(uncheckedColor = MaterialTheme.colorScheme.primary),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(t.title, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                if (t.overdue) "Atrasada · ${Format.subtitle(t).substringAfter("Atrasada · ")}" else t.source.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (t.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                doneNow.forEach { t ->
-                    ItemRowCard(tint = Color(0xFFD9EEDF).copy(alpha = 0.5f)) {
-                        Checkbox(checked = true, enabled = toggling != t.taskId, onCheckedChange = { onToggle(t, false) })
-                        Text(
-                            t.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            textDecoration = TextDecoration.LineThrough,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (doneNow.isNotEmpty()) {
-                    Text(
-                        "Concluiu sem querer? Desmarque que ela volta no Todoist.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun Pill(number: String, label: String, color: Color, modifier: Modifier = Modifier) {
-        Column(
-            modifier.clip(RoundedCornerShape(22.dp)).background(color).padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            Text(number, style = MaterialTheme.typography.headlineSmall, color = Color(0xFF2A2124))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = Color(0xFF5A4B4E))
-        }
-    }
-
-    @Composable
-    private fun ItemRowCard(
-        tint: Color,
-        onClick: (() -> Unit)? = null,
-        content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(tint)
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content,
-        )
     }
 
     @Composable

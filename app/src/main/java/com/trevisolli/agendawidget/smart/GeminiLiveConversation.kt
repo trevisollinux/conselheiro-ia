@@ -36,8 +36,8 @@ internal object GeminiLiveConversation {
     const val VOICE = "Aoede"
     private const val URL = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     private const val HANDSHAKE_MS = 5_000L
-    private const val IDLE_MS = 12_000L
-    private const val SESSION_MS = 180_000L
+    private const val IDLE_MS = 8_000L
+    private const val SESSION_MS = 120_000L
     private val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS).pingInterval(15, TimeUnit.SECONDS).build()
 
@@ -51,7 +51,7 @@ internal object GeminiLiveConversation {
     ): Outcome = coroutineScope {
         val activationAt = SystemClock.elapsedRealtime()
         val inbox = Channel<JSONObject>(128)
-        val request = Request.Builder().url(URL.toHttpUrl().newBuilder().addQueryParameter("key", key).build()).build()
+        val request = Request.Builder().url(URL.toHttpUrl()).addHeader("x-goog-api-key", key).build()
         val socket = client.newWebSocket(request, listener(inbox, setup(personal)))
         var ready = false
         try {
@@ -96,6 +96,9 @@ internal object GeminiLiveConversation {
                 beginRecording(audio)
                 val mic = launch(Dispatchers.IO) {
                     val samples = ShortArray(WakeAudio.FRAME)
+                    // Envia quadros durante a fala + 800 ms após parar de falar (economiza tokens de áudio no silêncio).
+                    var speechHangoverUntil = SystemClock.elapsedRealtime() + 2_500L
+                    var silenceKeepAliveAt = 0L
                     while (active()) {
                         currentCoroutineContext().ensureActive()
                         val count = read(audio, samples)
@@ -105,13 +108,21 @@ internal object GeminiLiveConversation {
                         }
                         if (!active()) break
                         if (!echoEnabled && player.isPlaying()) continue
-                        if (!player.isPlaying() && WakeAudio.isSpeech(samples, count, 65.0)) {
-                            val now = SystemClock.elapsedRealtime()
+                        val now = SystemClock.elapsedRealtime()
+                        val talking = WakeAudio.isSpeech(samples, count, 55.0)
+                        if (!player.isPlaying() && talking) {
                             lastSpeech.set(now)
                             awaitingAudio.set(true)
                             lastActivity.set(now)
+                            speechHangoverUntil = now + 850L
                         }
-                        sendAudio(socket, WakeAudio.pcm(samples, count))
+                        if (talking || now <= speechHangoverUntil) {
+                            sendAudio(socket, WakeAudio.pcm(samples, count))
+                        } else if (now >= silenceKeepAliveAt) {
+                            // Pulso curto de silêncio para o VAD do servidor fechar o turno sem gastar stream contínuo.
+                            silenceKeepAliveAt = now + 450L
+                            sendAudio(socket, ByteArray(640))
+                        }
                     }
                 }
                 try {
@@ -141,33 +152,38 @@ internal object GeminiLiveConversation {
     private suspend fun receiveTurns(
         context: Context, socket: WebSocket, inbox: Channel<JSONObject>, player: LiveAudioPlayer,
         lastActivity: AtomicLong, active: () -> Boolean, allowPersonal: () -> Boolean,
-    ) {
+    ) = coroutineScope {
         var ending = false
         var goodbyeHasAudio = false
         while (active()) {
             val next = withTimeoutOrNull(250) { inbox.receiveCatching() }
             if (next == null) {
-                if (!player.isPlaying() && SystemClock.elapsedRealtime() - lastActivity.get() >= IDLE_MS) return
+                if (!player.isPlaying() && SystemClock.elapsedRealtime() - lastActivity.get() >= IDLE_MS) return@coroutineScope
                 continue
             }
             next.exceptionOrNull()?.let { throw it }
-            val message = next.getOrNull() ?: return
+            val message = next.getOrNull() ?: return@coroutineScope
             val calls = message.optJSONObject("toolCall")?.optJSONArray("functionCalls")
             if (calls != null) {
-                val responses = JSONArray()
-                for (i in 0 until calls.length()) {
-                    if (!active()) return
-                    val call = calls.optJSONObject(i) ?: continue
-                    val name = call.optString("name")
-                    if (name == GeminiLiveTools.END) ending = true
-                    val response = GeminiLiveTools.answer(context, name, call.optJSONObject("args") ?: JSONObject(), allowPersonal)
-                    if (!active()) return
-                    val item = JSONObject().put("name", name).put("response", response)
-                    call.optString("id").takeIf(String::isNotBlank)?.let { item.put("id", it) }
-                    responses.put(item)
+                val snapshotCalls = List(calls.length()) { calls.optJSONObject(it) }.filterNotNull()
+                if (snapshotCalls.any { it.optString("name") == GeminiLiveTools.END }) ending = true
+                // Executa ferramentas fora do loop de leitura do WebSocket para não entupir o canal durante buscas IMAP.
+                launch(Dispatchers.IO) {
+                    val responses = JSONArray()
+                    for (call in snapshotCalls) {
+                        if (!active()) return@launch
+                        val name = call.optString("name")
+                        val response = runCatching {
+                            GeminiLiveTools.answer(context, name, call.optJSONObject("args") ?: JSONObject(), allowPersonal)
+                        }.getOrElse { JSONObject().put("result", "Erro ao consultar: ${it.message?.take(80)}") }
+                        if (!active()) return@launch
+                        val item = JSONObject().put("name", name).put("response", response)
+                        call.optString("id").takeIf(String::isNotBlank)?.let { item.put("id", it) }
+                        responses.put(item)
+                    }
+                    lastActivity.set(SystemClock.elapsedRealtime())
+                    runCatching { send(socket, JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses))) }
                 }
-                lastActivity.set(SystemClock.elapsedRealtime())
-                send(socket, JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)))
             }
             val content = message.optJSONObject("serverContent") ?: continue
             if (content.optBoolean("interrupted")) {
@@ -177,7 +193,7 @@ internal object GeminiLiveConversation {
             val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) {
                 for (i in 0 until parts.length()) {
-                    if (!active()) return
+                    if (!active()) return@coroutineScope
                     val blob = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                     if (!blob.optString("mimeType").startsWith("audio/pcm")) continue
                     val data = blob.optString("data")
@@ -189,7 +205,7 @@ internal object GeminiLiveConversation {
             }
             if (ending && goodbyeHasAudio && content.optBoolean("turnComplete")) {
                 while (active() && player.isPlaying()) delay(30)
-                return
+                return@coroutineScope
             }
         }
     }
@@ -232,7 +248,7 @@ internal object GeminiLiveConversation {
 
     internal fun setup(personal: Boolean): JSONObject {
         val access = if (personal) {
-            "Use as funções do app para consultar agenda, previsão e mensagens quando a pessoa pedir. Este modo de voz é de consulta."
+            "Use as funções do app para consultar agenda, previsão e mensagens ou para criar eventos, tarefas e memórias quando a pessoa pedir."
         } else {
             "O aparelho está bloqueado. Responda perguntas gerais. Para agenda, e-mail, mensagens e dados pessoais, peça para desbloquear."
         }

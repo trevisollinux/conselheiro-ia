@@ -1,6 +1,7 @@
 package com.trevisolli.agendawidget.smart
 
 import android.content.Context
+import com.trevisolli.agendawidget.data.AtomicJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -60,10 +61,9 @@ object ChatStore {
 
     @Synchronized
     fun all(context: Context): List<ChatMessage> {
-        val f = file(context)
-        if (!f.exists()) return emptyList()
+        val raw = AtomicJson.readText(file(context)) ?: return emptyList()
         return try {
-            val arr = JSONArray(f.readText())
+            val arr = JSONArray(raw)
             List(arr.length()) { ChatMessage.fromJson(arr.getJSONObject(it)) }
         } catch (e: Exception) {
             emptyList()
@@ -99,6 +99,6 @@ object ChatStore {
     fun clear(context: Context) = save(context, emptyList())
 
     private fun save(context: Context, list: List<ChatMessage>) {
-        file(context).writeText(JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
+        AtomicJson.writeText(file(context), JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
     }
 }

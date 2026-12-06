@@ -28,7 +28,8 @@ object Brain {
             "marcado com ele, convite direto, prazo que ele precisa cumprir, algo que pediram para ele fazer). " +
             "found = false para: conversa de grupo sobre planos de outras pessoas, divulgação de eventos, avisos de " +
             "serviços e empresas de caráter geral, mudança de termos ou condições, newsletters, propaganda, recibos, códigos, login, " +
-            "e para qualquer data ou hora que já passou. Na dúvida, found = false. " +
+            "vendas feitas pelo usuário (ex.: \"você vendeu\", \"nova venda\", \"valor a receber\", repasse, estorno, reembolso ou pagamento que cabe ao comprador/cliente pagar, e não ao usuário), " +
+            "e para qualquer data ou hora que já passou. Em vendas, só retorne found = true se houver prazo claro de envio/entrega que o usuário precisa cumprir (nunca crie tarefa de pagar valor de venda). Na dúvida, found = false. " +
             "Inclua \"confidence\": número de 0 a 1 indicando a certeza de que é um compromisso real do usuário. " +
             "Se a mensagem pede confirmação ou resposta (\"confirma terça?\", \"pode ser às 10h?\"), inclua \"reply\": " +
             "uma resposta curta e educada em 1ª pessoa confirmando (ex.: \"Confirmado, terça às 10h estarei aí.\"); senão null."
@@ -54,7 +55,8 @@ object Brain {
         val raw = AiClient.complete(
             provider, s.keyFor(provider), model, EXTRACT_SYSTEM,
             todayContext(receivedOn) + "\n\nMensagem:\n" + text,
-            thinking = if (light) AiThinking.LOW else s.thinkingFor(provider),
+            thinking = if (light) AiThinking.NONE else s.thinkingFor(provider),
+            jsonResponse = true,
         )
         val json = AiClient.extractJson(raw) ?: throw IllegalStateException("resposta da IA sem JSON")
         // Leitura automática (light) só aceita o que a IA tem bastante certeza.
@@ -69,6 +71,7 @@ object Brain {
             provider, s.keyFor(provider), s.effectiveModelFor(provider), EXTRACT_SYSTEM,
             todayContext() + "\n\nA imagem anexada é um print. Extraia o compromisso ou tarefa principal dela.",
             jpeg, thinking = s.thinkingFor(provider),
+            jsonResponse = true,
         )
         val json = AiClient.extractJson(raw) ?: throw IllegalStateException("resposta da IA sem JSON")
         return fromJson(json, ocrText.ifBlank { "Print compartilhado" }, origin)
@@ -103,12 +106,18 @@ object Brain {
      */
     /** [why] recebe o motivo quando não vira sugestão (para o diagnóstico em Configurações). */
     private val REQUEST = Regex(
-        "\\b(?:consegue|poderia|pode|preciso que|por favor|favor|você precisa)\\s+(?:me\\s+)?" +
-            "(?:buscar|levar|enviar|mandar|entregar|confirmar|ligar|responder|agendar|marcar|assinar)\\b",
+        "\\b(?:consegue|poderia|pode|preciso que|por favor|favor|voc[eê] precisa|me lembra de|n[aã]o esquece de)\\s+(?:me\\s+)?" +
+            "(?:buscar|levar|enviar|mandar|entregar|confirmar|ligar|responder|agendar|marcar|assinar|passar|ir|vir|aparecer|comprar|renovar)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val INVITE = Regex(
+        "\\b(?:bora|vamos|topa|que tal|pode ser|passa aqui|vem pra|aparece aqui|te espero|combinamos|fica combinado|confirmado para|agendado para)\\b",
         RegexOption.IGNORE_CASE,
     )
 
     internal fun hasDirectRequest(text: String) = REQUEST.containsMatchIn(text)
+    internal fun hasInviteSignal(text: String) = INVITE.containsMatchIn(text)
 
     private val IN_PERSON = Regex("\\b(?:buscar|levar|agendar|marcar)\\b", RegexOption.IGNORE_CASE)
 
@@ -116,24 +125,35 @@ object Brain {
         context: Context, text: String, origin: String, strict: Boolean = false,
         receivedOn: LocalDate = LocalDate.now(), why: (String) -> Unit = {},
     ): Suggestion? {
+        if (BillDetails.isIncomingSaleOrCredit(text)) {
+            val lower = text.lowercase(Locale.ROOT)
+            val hasShippingDuty = Regex("\\b(?:envie|postar|postagem|entregar até|despachar)\\b").containsMatchIn(lower)
+            if (!hasShippingDuty) return null.also { why("venda/recebimento (não é conta a pagar)") }
+        }
         val r = RuleParser.parse(text, receivedOn)
         val request = hasDirectRequest(text)
-        val datedRequest = request && (r.date != null || r.time != null)
+        val invite = !strict && hasInviteSignal(text)
+        val hasWhen = r.date != null || r.time != null
+        val datedRequest = (request || invite) && hasWhen
         if (request && !datedRequest && !strict && IN_PERSON.containsMatchIn(text)) {
             return null.also { why("pedido aguardando data ou horário") }
         }
-        if (!RuleParser.isStrong(r) && !request) return null.also { why("sem data/hora ou pedido direto") }
-        if (strict && !r.hasKeyword && !request && (r.date == null || r.time == null)) return null.also { why("e-mail sem compromisso ou pedido") }
+        val s = Settings(context)
+        // Com IA ligada, qualquer mensagem pessoal não-grupo que tenha data/hora futura + convite/pedido ou sinal forte vai para o modelo leve decidir.
+        val candidateForAi = s.aiLightReady && (!strict && hasWhen && (RuleParser.isStrong(r) || request || invite || text.length in 12..320))
+        if (!RuleParser.isStrong(r) && !request && !datedRequest && !candidateForAi) {
+            return null.also { why("sem data/hora ou pedido direto") }
+        }
+        if (strict && !r.hasKeyword && !request && !hasWhen) return null.also { why("e-mail sem compromisso ou pedido") }
         val today = LocalDate.now()
         val effectiveDate = r.date ?: receivedOn
-        if ((r.date != null || r.time != null) && effectiveDate.isBefore(today)) {
+        if (hasWhen && effectiveDate.isBefore(today)) {
             return null.also { why("data já passou") }
         }
         if (effectiveDate == today && r.time != null && r.time.isBefore(LocalTime.now())) {
             return null.also { why("horário já passou") }
         }
-        val canUseRules = (r.hasKeyword && RuleParser.isStrong(r)) || datedRequest
-        val s = Settings(context)
+        val canUseRules = (r.hasKeyword && RuleParser.isStrong(r)) || (request && hasWhen)
         if (!s.aiLightReady) {
             return if (canUseRules) rules(text, origin, receivedOn)
             else null.also { why("sem regra local conclusiva") }

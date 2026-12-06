@@ -51,7 +51,8 @@ class MailWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (!MailSource.configured(context)) return
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "$NAME-now",
-                ExistingWorkPolicy.KEEP,
+                // REPLACE: com KEEP, uma tentativa em backoff descartava toda checagem imediata seguinte.
+                ExistingWorkPolicy.REPLACE,
                 OneTimeWorkRequestBuilder<MailWorker>()
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build(),

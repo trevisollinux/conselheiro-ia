@@ -1172,7 +1172,12 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { showQr = qrBitmap(settings.exportPayload()) }) { Text("Exportar (QR)") }
+                    Button(onClick = {
+                        // Payload grande (várias chaves) pode estourar a capacidade do QR.
+                        runCatching { showQr = qrBitmap(settings.exportPayload()) }.onFailure {
+                            backupMessage = "Não consegui gerar o QR: há configurações demais para um código só."
+                        }
+                    }) { Text("Exportar (QR)") }
                     OutlinedButton(onClick = {
                         scanQr.launch(
                             ScanOptions()
@@ -1265,6 +1270,13 @@ class MainActivity : ComponentActivity() {
                 confirmButton = { TextButton(onClick = { showQr = null }) { Text("Fechar") } },
                 title = { Text("Leia no outro aparelho") },
                 text = {
+                    // O diálogo tem janela própria: sem este FLAG_SECURE o print pegaria o QR com as chaves.
+                    val dialogView = androidx.compose.ui.platform.LocalView.current
+                    DisposableEffect(dialogView) {
+                        val w = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                        w?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        onDispose { w?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+                    }
                     Box(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), contentAlignment = Alignment.Center) {
                         Image(bmp.asImageBitmap(), contentDescription = "QR de configuração", modifier = Modifier.size(260.dp))
                     }

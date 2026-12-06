@@ -219,3 +219,37 @@ class ModelSelectionTest {
         )))
     }
 }
+
+/** Casos que já quebraram em produção: número decimal lido como data e título cortado no ponto. */
+class DatasComNumerosTest {
+    private val today = LocalDate.of(2026, 12, 6)
+
+    @Test fun decimalNaoViraData() {
+        val r = RuleParser.parse("comprar 3.2 kg de carne dia 15", today)
+        assertEquals(LocalDate.of(2026, 12, 15), r.date)
+        assertEquals("Comprar 3.2 kg de carne", r.title)
+    }
+
+    @Test fun notaComPontoNaoViraData() {
+        val r = RuleParser.parse("nota 8.5 na prova de 18/12", today)
+        assertEquals(LocalDate.of(2026, 12, 18), r.date)
+        assertEquals("Nota 8.5 na prova", r.title)
+    }
+
+    @Test fun milharNaoCortaOTitulo() {
+        val r = RuleParser.parse("pagar 1.500 reais dia 20", today)
+        assertEquals(LocalDate.of(2026, 12, 20), r.date)
+        assertEquals("Pagar 1.500 reais", r.title)
+    }
+
+    @Test fun telefoneComHifenNaoViraData() {
+        val r = RuleParser.parse("ligar para 11-99999 no dia 10", today)
+        assertEquals(LocalDate.of(2026, 12, 10), r.date)
+    }
+
+    @Test fun dataComPontoEHifenAindaFunciona() {
+        assertEquals(LocalDate.of(2026, 12, 15), RuleParser.parse("reunião 15.12", today).date)
+        assertEquals(LocalDate.of(2026, 12, 15), RuleParser.parse("reunião 15-12", today).date)
+        assertEquals(LocalDate.of(2027, 3, 5), RuleParser.parse("consulta 5/3", today).date)
+    }
+}

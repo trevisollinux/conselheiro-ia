@@ -86,7 +86,9 @@ object Bills {
                 ban.range.first == 0 || !PAYMENT_REQUEST.containsMatchIn(freshText))) return emptyList()
 
         // Se o topo não diz que já foi pago e alguém encaminhou um boleto/Pix abaixo, aproveita os códigos do encaminhamento.
+        // Só aproveita códigos do trecho encaminhado se nem o topo nem a citação disserem que já foi pago.
         val codeSearchText = if (freshText.length < cleaned.length && PAID.find(freshText) == null &&
+            PAID.find(cleaned) == null &&
             BillDetails.findBoletos(freshText, today).isEmpty() && !PIX.containsMatchIn(freshText)
         ) cleaned else freshText
 
@@ -218,6 +220,8 @@ object Bills {
         val existingUnique = if (existing.kind == "boleto" || existing.kind == "pix") existing.code else ""
         if (candidateUnique.isNotBlank() && (existingUnique == candidateUnique || existing.pixCode == candidateUnique)) return true
         if (candidate.pixCode.isNotBlank() && (existing.pixCode == candidate.pixCode || existingUnique == candidate.pixCode)) return true
+        // Chegou aqui com os dois códigos preenchidos: são boletos/Pix diferentes, ainda que do mesmo e-mail.
+        if (candidateUnique.isNotBlank() && existingUnique.isNotBlank()) return false
         if (existing.kind != candidate.kind) return false
         if (candidate.sourceId != null && candidate.sourceId == existing.sourceId) return true
         return !existing.paid && existing.payee.equals(candidate.payee, ignoreCase = true) &&

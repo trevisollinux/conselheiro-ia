@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
         val parcels by produceState(emptyList<com.trevisolli.agendawidget.smart.Parcels.Parcel>(), resumeCount, snapshot, suggestionsVersion) {
             value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Parcels.all(this@MainActivity) }
         }
-        val birthdays by produceState(emptyList<com.trevisolli.agendawidget.smart.Birthdays.Bday>(), resumeCount) {
+        val birthdays by produceState(emptyList<com.trevisolli.agendawidget.smart.Birthdays.Person>(), resumeCount) {
             value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Birthdays.on(this@MainActivity) }
         }
         val bills by produceState(emptyList<com.trevisolli.agendawidget.smart.Bills.Bill>(), resumeCount, snapshot, suggestionsVersion) {

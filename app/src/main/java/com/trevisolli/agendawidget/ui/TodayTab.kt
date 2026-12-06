@@ -85,7 +85,7 @@ internal fun TodayTab(
     missingSetup: List<String>,
     waitingAudio: Int,
     bills: List<Bills.Bill>,
-    birthdays: List<Birthdays.Bday>,
+    birthdays: List<Birthdays.Person>,
     parcels: List<Parcels.Parcel>,
     suggestions: List<Suggestion>,
     onOpenSettings: () -> Unit,

@@ -333,11 +333,15 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
         // Dicas sempre à mão. Para a área de transferência, checa só primaryClipDescription (não dispara o aviso
         // "Consigliere colou da sua área de transferência" no Android 12+; só lê o texto se a pessoa tocar no botão!).
         val sysClipboard = remember { context.getSystemService(ClipboardManager::class.java) }
-        var dismissedClip by remember { mutableStateOf(false) }
-        val hasClipboardText = remember(messages.size, resumeTick, dismissedClip) {
-            !dismissedClip && runCatching {
+        // Guarda QUAL texto foi usado (pela hora da cópia), não um "já dispensei": com um booleano
+        // fixo o atalho sumia para sempre depois do primeiro uso.
+        var usedClipAt by remember { mutableStateOf(0L) }
+        val hasClipboardText = remember(messages.size, resumeTick, usedClipAt) {
+            runCatching {
                 val desc = sysClipboard?.primaryClipDescription
-                desc != null && (desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML))
+                desc != null &&
+                    (desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)) &&
+                    (desc.timestamp == 0L || desc.timestamp != usedClipAt)
             }.getOrDefault(false)
         }
         val tips = remember(messages.size) {
@@ -365,11 +369,10 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
                                     sysClipboard?.primaryClip?.takeIf { it.itemCount > 0 }
                                         ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
                                 }.getOrNull()
+                                usedClipAt = runCatching { sysClipboard?.primaryClipDescription?.timestamp }.getOrNull() ?: 0L
                                 if (pasted.isNullOrBlank()) {
-                                    dismissedClip = true
                                     Toast.makeText(context, "Não há texto na área de transferência", Toast.LENGTH_SHORT).show()
                                 } else {
-                                    dismissedClip = true
                                     send(pasted.take(2_500))
                                 }
                             }

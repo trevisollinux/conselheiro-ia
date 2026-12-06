@@ -8,6 +8,7 @@ import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -153,6 +154,7 @@ internal object GeminiLiveConversation {
         context: Context, socket: WebSocket, inbox: Channel<JSONObject>, player: LiveAudioPlayer,
         lastActivity: AtomicLong, active: () -> Boolean, allowPersonal: () -> Boolean,
     ) = coroutineScope {
+        try {
         var ending = false
         var goodbyeHasAudio = false
         while (active()) {
@@ -207,6 +209,10 @@ internal object GeminiLiveConversation {
                 while (active() && player.isPlaying()) delay(30)
                 return@coroutineScope
             }
+        }
+        } finally {
+            // Ao encerrar, não espera uma busca de ferramenta (o IMAP pode demorar) com o microfone aberto.
+            coroutineContext.cancelChildren()
         }
     }
 

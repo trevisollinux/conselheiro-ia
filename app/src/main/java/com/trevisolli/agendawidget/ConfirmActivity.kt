@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
 import com.trevisolli.agendawidget.data.Settings
 import com.trevisolli.agendawidget.data.TodoistSource
 import com.trevisolli.agendawidget.smart.Bills
@@ -146,22 +147,35 @@ class ConfirmActivity : ComponentActivity() {
             val app = applicationContext
             val name = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: "Conversa compartilhada"
             Toast.makeText(this, "Lendo \"$name\"… aviso quando terminar", Toast.LENGTH_LONG).show()
-            com.trevisolli.agendawidget.smart.Background.scope.launch {
-                val (title, text, actions) = try {
-                    val content = readDocumentBounded(doc)
-                    if (content.isBlank()) {
-                        Triple("⚠️ Arquivo vazio", "Não consegui ler texto em \"$name\".", emptyList())
-                    } else {
-                        val answer = com.trevisolli.agendawidget.smart.Assistant.handleDocument(app, name, content)
-                        Triple("📄 $name", answer.text, answer.actions)
-                    }
+            // Lê o arquivo antes de fechar a tela: o acesso ao arquivo compartilhado acaba com a activity.
+            lifecycleScope.launch {
+                val content = try {
+                    withContext(Dispatchers.IO) { readDocumentBounded(doc) }
                 } catch (e: Exception) {
                     com.trevisolli.agendawidget.smart.FailLog.add(app, "Documento compartilhado", e)
-                    Triple("⚠️ Erro ao ler arquivo", e.message?.take(120) ?: "erro", emptyList())
+                    com.trevisolli.agendawidget.smart.Notify.post(
+                        app, "documents", "Conversas lidas", 95,
+                        "⚠️ Erro ao ler arquivo", e.message?.take(120) ?: "erro", emptyList(),
+                    )
+                    finish()
+                    return@launch
                 }
-                com.trevisolli.agendawidget.smart.Notify.post(app, "documents", "Conversas lidas", 95, title, text, actions)
+                finish()
+                com.trevisolli.agendawidget.smart.Background.scope.launch {
+                    val (title, text, actions) = try {
+                        if (content.isBlank()) {
+                            Triple("⚠️ Arquivo vazio", "Não consegui ler texto em \"$name\".", emptyList())
+                        } else {
+                            val answer = com.trevisolli.agendawidget.smart.Assistant.handleDocument(app, name, content)
+                            Triple("📄 $name", answer.text, answer.actions)
+                        }
+                    } catch (e: Exception) {
+                        com.trevisolli.agendawidget.smart.FailLog.add(app, "Documento compartilhado", e)
+                        Triple("⚠️ Erro ao entender o arquivo", e.message?.take(120) ?: "erro", emptyList())
+                    }
+                    com.trevisolli.agendawidget.smart.Notify.post(app, "documents", "Conversas lidas", 95, title, text, actions)
+                }
             }
-            finish()
             return
         }
 
@@ -290,18 +304,26 @@ class ConfirmActivity : ComponentActivity() {
             time = ""
         }
 
+        // A busca por boleto e a análise da IA rodam em paralelo; sem esperar aqui, a IA via
+        // detectedBill ainda nulo e sobrescrevia o título e a data da conta já reconhecida.
+        val billScanDone = remember { kotlinx.coroutines.CompletableDeferred<Unit>() }
+
         LaunchedEffect(shared) {
-            if (shared.isBlank()) return@LaunchedEffect
-            com.trevisolli.agendawidget.smart.Parcels.scan(this@ConfirmActivity, shared, origin).firstOrNull()?.let {
-                Toast.makeText(this@ConfirmActivity, "📦 Rastreio $it guardado em Encomendas", Toast.LENGTH_LONG).show()
-            }
-            val scan = withContext(Dispatchers.IO) {
-                Bills.scan(this@ConfirmActivity, shared, origin, System.currentTimeMillis(), null, allowTextRequest = true)
-            }
-            val found = scan.fresh.firstOrNull() ?: Bills.find(shared, origin).firstOrNull()
-            if (found != null) {
-                applyBill(found)
-                autoCopyBillCode(found)
+            try {
+                if (shared.isBlank()) return@LaunchedEffect
+                com.trevisolli.agendawidget.smart.Parcels.scan(this@ConfirmActivity, shared, origin).firstOrNull()?.let {
+                    Toast.makeText(this@ConfirmActivity, "📦 Rastreio $it guardado em Encomendas", Toast.LENGTH_LONG).show()
+                }
+                val scan = withContext(Dispatchers.IO) {
+                    Bills.scan(this@ConfirmActivity, shared, origin, System.currentTimeMillis(), null, allowTextRequest = true)
+                }
+                val found = scan.fresh.firstOrNull() ?: Bills.find(shared, origin).firstOrNull()
+                if (found != null) {
+                    applyBill(found)
+                    autoCopyBillCode(found)
+                }
+            } finally {
+                billScanDone.complete(Unit)
             }
         }
 
@@ -404,7 +426,7 @@ class ConfirmActivity : ComponentActivity() {
                 } catch (e: Exception) {
                     status = "Erro ao ler o print: ${e.message?.take(100)}"
                 }
-            } else if (stored == null && detectedBill == null && settings.aiReady) {
+            } else if (stored == null && settings.aiReady && billScanDone.await().let { detectedBill == null }) {
                 status = "Analisando com ${settings.aiProvider.label}…"
                 try {
                     val ai = withContext(Dispatchers.IO) { Brain.ai(this@ConfirmActivity, shared, origin) }

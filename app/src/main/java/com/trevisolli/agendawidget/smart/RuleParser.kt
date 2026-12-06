@@ -56,10 +56,14 @@ object RuleParser {
         var date: LocalDate? = null
         fun dateMatch(regex: Regex, f: (MatchResult) -> LocalDate?) {
             if (date != null) return
-            val m = regex.find(n) ?: return
-            val d = f(m) ?: return
-            date = d
-            spans += m.range
+            // Percorre todas as ocorrências: um trecho parecido com data no começo ("11-99999")
+            // não pode impedir que a data de verdade mais adiante seja lida.
+            for (m in regex.findAll(n)) {
+                val d = f(m) ?: continue
+                date = d
+                spans += m.range
+                return
+            }
         }
 
         dateMatch(Regex("\\bdepois de amanha\\b")) { today.plusDays(2) }
@@ -68,10 +72,13 @@ object RuleParser {
         dateMatch(Regex("\\b(20\\d{2})-(\\d{2})-(\\d{2})\\b")) { m ->
             safeDate(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
         }
-        dateMatch(Regex("\\b(\\d{1,2})[/.\\-](\\d{1,2})(?:[/.\\-](\\d{2,4}))?\\b")) { m ->
+        // Com barra, o mês pode ter 1 dígito ("5/3"). Com ponto ou hífen, exige 2 dígitos no mês
+        // (ou o ano junto), senão "3.2 kg" e "nota 8.5" viravam 3 de fevereiro e 8 de maio.
+        dateMatch(Regex("\\b(\\d{1,2})(?:/(\\d{1,2})(?:/(\\d{2,4}))?|[.\\-](\\d{2})(?:[.\\-](\\d{2,4}))?)(?![\\d,])\\b")) { m ->
             val day = m.groupValues[1].toInt()
-            val month = m.groupValues[2].toInt()
-            val yearRaw = m.groupValues[3]
+            // Grupos 2/3 são a forma com barra; 4/5, a forma com ponto ou hífen.
+            val month = m.groupValues[2].ifEmpty { m.groupValues[4] }.toInt()
+            val yearRaw = m.groupValues[3].ifEmpty { m.groupValues[5] }
             val year = when {
                 yearRaw.isEmpty() -> today.year
                 yearRaw.length == 2 -> 2000 + yearRaw.toInt()
@@ -148,7 +155,8 @@ object RuleParser {
     private fun buildTitle(text: String, spans: List<IntRange>): String {
         // Usa a frase que contém a primeira data/hora encontrada.
         val anchor = spans.minOfOrNull { it.first } ?: 0
-        val sentenceBreaks = Regex("[.!?\\n]")
+        // Ponto entre dígitos não termina frase: senão "3.2 kg" e "R$ 1.500" cortavam o título ao meio.
+        val sentenceBreaks = Regex("[!?\\n]|\\.(?!\\d)")
         val start = sentenceBreaks.findAll(text).map { it.range.last + 1 }.filter { it <= anchor }.maxOrNull() ?: 0
         val end = sentenceBreaks.findAll(text).map { it.range.first }.firstOrNull { it >= anchor } ?: text.length
 

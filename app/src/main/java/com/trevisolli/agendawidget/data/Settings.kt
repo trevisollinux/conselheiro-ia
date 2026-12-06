@@ -266,6 +266,13 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("notif_groups", false)
         set(value) = prefs.edit().putBoolean("notif_groups", value).apply()
 
+    /** Palavra que liga a conversa por voz. */
+    var wakeWord: com.trevisolli.agendawidget.smart.WakeWord
+        get() = com.trevisolli.agendawidget.smart.WakeWord.entries
+            .firstOrNull { it.name == prefs.getString("wake_word", null) }
+            ?: com.trevisolli.agendawidget.smart.WakeWord.CONSIGLIERE
+        set(value) = prefs.edit().putString("wake_word", value.name).apply()
+
     var geminiLiveVoice: Boolean
         get() = prefs.getBoolean("gemini_live_voice", false)
         set(value) = prefs.edit().putBoolean("gemini_live_voice", value).apply()

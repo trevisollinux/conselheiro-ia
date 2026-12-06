@@ -125,8 +125,10 @@ Para desligar: **Desconectar** no app e apague a senha em **myaccount.google.com
   estiver aberta. Diga “pode parar” ou toque em **OK** para encerrar. Em **Configurações → Personalizar → Voz**,
   você também pode ativar a resposta falada para o microfone do widget.
 - **Ativação por voz** em **Configurações → Personalizar**. Baixe o modelo local uma vez (48 MB) e ative
-  com o app aberto. Com a tela ligada ou apagada, diga “Consigliere” seguido da pergunta. Você também pode
-  dizer só “Consigliere” e esperar o bip. Depois da resposta, espere o bip para continuar sem repetir o nome.
+  com o app aberto. Com a tela ligada ou apagada, diga a palavra de ativação seguida da pergunta. Você também pode
+  dizer só a palavra e esperar o bip. Em **Palavra de ativação** dá para escolher entre **“Consigliere”**
+  (longa, quase nunca liga sozinha) e **“Consi”** (mais fácil de falar, mas pode ligar sozinha no meio de uma
+  conversa). No modo “Consi”, dizer “Consigliere” também funciona. Para trocar a palavra, desative a escuta antes. Depois da resposta, espere o bip para continuar sem repetir o nome.
   Diga “tchau” para voltar à escuta da palavra de ativação. Bloqueado, o celular responde a perguntas gerais. Desbloqueie para consultar dados pessoais ou criar algo. Use
   **Desativar** na notificação para parar a escuta. Depois de reiniciar o celular, ative de novo pelo app.
   O reconhecimento da palavra usa [Vosk](https://alphacephei.com/vosk/models) (modelo pequeno de italiano, Apache 2.0).

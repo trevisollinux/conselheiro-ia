@@ -4,11 +4,15 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Button
 import androidx.compose.material3.Switch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.trevisolli.agendawidget.data.Settings
@@ -30,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WakeVoiceSettings(aiVersion: Int = 0) {
     val context = LocalContext.current
@@ -46,6 +52,7 @@ internal fun WakeVoiceSettings(aiVersion: Int = 0) {
     }
     val active = WakeVoiceService.active(status)
     var live by remember(aiVersion) { mutableStateOf(settings.geminiLiveVoice) }
+    var word by remember(aiVersion) { mutableStateOf(settings.wakeWord) }
     var installed by remember { mutableStateOf(WakeModel.installed(context)) }
     var preparing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -82,9 +89,26 @@ internal fun WakeVoiceSettings(aiVersion: Int = 0) {
 
     SettingsSection("Ativação por voz") {
         Text(
-            "Diga “Consigliere” com a tela ligada ou apagada. Depois do bip, faça a pergunta.",
+            "Diga “${word.label}” com a tela ligada ou apagada. Depois do bip, faça a pergunta.",
             style = MaterialTheme.typography.bodySmall,
         )
+        Text("Palavra de ativação", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.trevisolli.agendawidget.smart.WakeWord.entries.forEach { option ->
+                FilterChip(
+                    selected = word == option,
+                    // Trocar a palavra recria o reconhecedor: só com a escuta desligada.
+                    enabled = !active && !preparing,
+                    onClick = {
+                        settings.wakeWord = option
+                        word = option
+                    },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        Text(word.hint, style = MaterialTheme.typography.bodySmall)
+        if (active) Hint("Para trocar a palavra, desative a escuta primeiro.")
         Text(
             "A palavra é detectada no aparelho. Depois da ativação, a pergunta vai ao Gemini. " +
                 "O microfone fica ativo até você desligar pela notificação ou pelo app e usa bateria.",

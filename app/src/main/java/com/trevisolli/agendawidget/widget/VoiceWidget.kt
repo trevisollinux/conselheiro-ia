@@ -16,6 +16,7 @@ import androidx.glance.LocalSize
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
@@ -131,6 +132,15 @@ class VoiceWidget : GlanceAppWidget() {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         Canvas(bmp).drawText(text, 2f, -fm.ascent + 2, paint)
         return bmp
+    }
+
+    companion object {
+        suspend fun push(context: Context) {
+            val ids = GlanceAppWidgetManager(context).getGlanceIds(VoiceWidget::class.java)
+            if (ids.isEmpty()) return
+            val widget = VoiceWidget()
+            ids.forEach { id -> widget.update(context, id) }
+        }
     }
 }
 

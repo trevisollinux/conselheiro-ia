@@ -20,7 +20,10 @@ object Intake {
         val parcels = Parcels.scan(context, body, label)
         parcels.forEach { NotificationWatcher.notifyParcel(context, it, label) }
         val bills = Bills.scan(context, paymentContext.takeUnless { groupIgnored } ?: body, sender.ifBlank { origin }, receivedAt, sourceId, !groupIgnored)
-        bills.fresh.forEach { Bills.notify(context, it) }
+        if (bills.fresh.isNotEmpty()) {
+            bills.fresh.forEach { Bills.notify(context, it) }
+            RefreshWorker.runNow(context)
+        }
         // Se também houver horário/evento explícito (ex.: consulta marcada + valor), segue para sugerir o compromisso.
         val textForEvent = conversationContext ?: body
         val parsedForEvent = RuleParser.parse(textForEvent, Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault()).toLocalDate())

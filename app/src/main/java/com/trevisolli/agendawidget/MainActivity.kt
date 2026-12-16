@@ -1253,6 +1253,9 @@ class MainActivity : ComponentActivity() {
                         onListsChanged = { alsoRefresh ->
                             suggestionsVersion++
                             if (alsoRefresh) refresh()
+                            else scope.launch {
+                                runCatching { com.trevisolli.agendawidget.widget.FocusWidget.push(this@MainActivity, snapshot) }
+                            }
                         },
                     )
 

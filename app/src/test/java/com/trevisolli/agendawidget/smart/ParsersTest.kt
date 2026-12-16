@@ -486,3 +486,135 @@ class InsightsPhase2Test {
         assertTrue(prompt.contains("Otomax da Amelie"))
     }
 }
+
+/** Fase 3: widget minimalista Consigliere · Foco (prioridade de cartão, comentários de eventos e ações de 1 toque). */
+class FocusWidgetPhase3Test {
+    private val zone = java.time.ZoneId.of("America/Sao_Paulo")
+
+    private fun calEvent(
+        title: String,
+        start: java.time.LocalDateTime,
+        end: java.time.LocalDateTime,
+        desc: String? = null,
+    ) = com.trevisolli.agendawidget.data.AgendaItem(
+        title = title,
+        source = com.trevisolli.agendawidget.data.Source.CALENDAR,
+        startMillis = start.atZone(zone).toInstant().toEpochMilli(),
+        endMillis = end.atZone(zone).toInstant().toEpochMilli(),
+        dateOnly = false,
+        overdue = false,
+        color = 0xFF4C8DF6.toInt(),
+        openUri = "content://com.android.calendar/events/1",
+        description = desc,
+    )
+
+    @Test fun agendaItemDescriptionRoundTripECompatibilidadeAntiga() {
+        val original = calEvent(
+            title = "Cancelar assinatura Standard (ayml.com)",
+            start = java.time.LocalDateTime.of(2026, 12, 20, 10, 0),
+            end = java.time.LocalDateTime.of(2026, 12, 20, 10, 15),
+            desc = "Mês grátis da promoção termina amanhã",
+        )
+        val restored = com.trevisolli.agendawidget.data.AgendaItem.fromJson(original.toJson())
+        assertEquals("Mês grátis da promoção termina amanhã", restored.description)
+
+        val legacyJson = original.toJson().apply { remove("desc") }
+        assertNull(com.trevisolli.agendawidget.data.AgendaItem.fromJson(legacyJson).description)
+    }
+
+    @Test fun focusCardPriorizaSugestaoDepoisBolePixDepoisCompromissoComComentarios() {
+        val now = java.time.LocalDateTime.of(2026, 12, 16, 10, 0)
+        val today = now.toLocalDate()
+        val futureEvent = calEvent(
+            title = "Cancelar assinatura Standard (ayml.com)",
+            start = java.time.LocalDateTime.of(2026, 12, 20, 10, 0),
+            end = java.time.LocalDateTime.of(2026, 12, 20, 10, 15),
+            desc = "Mês grátis da promoção termina",
+        )
+        val snapshot = com.trevisolli.agendawidget.data.Snapshot(listOf(futureEvent), emptyList(), 1L)
+        val bill = Bills.Bill(
+            id = "b1",
+            payee = "Alta Rede",
+            value = "R$ 129,90",
+            due = today,
+            code = "34191790010104351004791020150008916560000064280",
+            kind = "boleto",
+            title = "Alta Rede Fiber",
+            pixCode = "000201pixvalido",
+            institution = "Itaú",
+        )
+        val suggestion = Suggestion(
+            id = "s1",
+            title = "Dentista Dra. Paula",
+            date = today.plusDays(1),
+            time = LocalTime.of(15, 0),
+            kind = Kind.EVENT,
+            origin = "WhatsApp · Ana",
+            text = "Confirmado dentista amanhã às 15h",
+        )
+
+        // 1. Sugestão pendente vence primeiro com botão "📅 Agendar".
+        val m1 = com.trevisolli.agendawidget.widget.FocusCard.pick(snapshot, listOf(bill), listOf(suggestion), null, now, zone)
+        assertEquals("Dentista Dra. Paula", m1.title)
+        assertTrue(m1.primaryAction is com.trevisolli.agendawidget.widget.FocusAction.ReviewSuggestion)
+        assertEquals("📅 Agendar", m1.primaryAction?.label)
+
+        // 2. Sem sugestão, BolePix urgente vence com botão "⚡ Copiar Pix".
+        val m2 = com.trevisolli.agendawidget.widget.FocusCard.pick(snapshot, listOf(bill), emptyList(), null, now, zone)
+        assertEquals("Alta Rede Fiber · R$ 129,90", m2.title)
+        val copy = m2.primaryAction as com.trevisolli.agendawidget.widget.FocusAction.CopyCode
+        assertEquals("⚡ Copiar Pix", copy.label)
+        assertEquals("000201pixvalido", copy.code)
+
+        // 3. Sem sugestão nem boleto urgente, mostra evento completo com data/hora e Comentários (estilo vivo/Jovi).
+        val m3 = com.trevisolli.agendawidget.widget.FocusCard.pick(snapshot, emptyList(), emptyList(), null, now, zone)
+        assertEquals("Consigliere · Eventos", m3.eyebrow)
+        assertEquals("Cancelar assinatura Standard (ayml.com)", m3.title)
+        assertEquals("domingo, 20/12/2026 · 10:00–10:15", m3.whenLine)
+        assertEquals("Comentários: Mês grátis da promoção termina", m3.contextLine)
+    }
+
+    @Test fun focusCardMostraTarefaComConcluirEDiaLivreComClima() {
+        val now = java.time.LocalDateTime.of(2026, 12, 16, 10, 0)
+        val task = com.trevisolli.agendawidget.data.AgendaItem(
+            title = "Otomax aplicar Amelie",
+            source = com.trevisolli.agendawidget.data.Source.TODOIST,
+            startMillis = LocalDate.of(2026, 12, 12).atStartOfDay(zone).toInstant().toEpochMilli(),
+            endMillis = null,
+            dateOnly = true,
+            overdue = true,
+            color = 0xFFE44332.toInt(),
+            openUri = "https://app.todoist.com/app/task/t42",
+            taskId = "t42",
+        )
+        val mTask = com.trevisolli.agendawidget.widget.FocusCard.pick(
+            com.trevisolli.agendawidget.data.Snapshot(listOf(task), emptyList(), 1L),
+            emptyList(),
+            emptyList(),
+            null,
+            now,
+            zone,
+        )
+        assertEquals("Consigliere · Atrasada", mTask.eyebrow)
+        val complete = mTask.primaryAction as com.trevisolli.agendawidget.widget.FocusAction.CompleteTask
+        assertEquals("t42", complete.taskId)
+
+        val w = com.trevisolli.agendawidget.data.WeatherSource.Weather(
+            code = 0,
+            temp = 12.0,
+            isDay = true,
+            hours = emptyList(),
+            fetchedAt = System.currentTimeMillis(),
+        )
+        val mFree = com.trevisolli.agendawidget.widget.FocusCard.pick(
+            com.trevisolli.agendawidget.data.Snapshot.EMPTY,
+            emptyList(),
+            emptyList(),
+            w,
+            now,
+            zone,
+        )
+        assertEquals("Agenda livre por agora", mFree.title)
+        assertTrue(mFree.contextLine != null && mFree.contextLine!!.contains("Tempo frio"))
+    }
+}

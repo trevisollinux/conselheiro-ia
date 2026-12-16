@@ -42,6 +42,7 @@ object CalendarSource {
             CalendarContract.Instances.ORGANIZER,
             CalendarContract.Instances.OWNER_ACCOUNT,
             CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Instances.DESCRIPTION,
         )
         val items = mutableListOf<AgendaItem>()
         val selection = "${CalendarContract.Instances.VISIBLE} = 1" +
@@ -68,6 +69,12 @@ object CalendarSource {
                 val mine = organizer.isBlank() || organizer.equals(c.getString(9).orEmpty(), ignoreCase = true)
                 val editable = c.getInt(10) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR
                 val moveKey = if (!recurring && mine && editable) "E:$eventId" else null
+                val description = c.getString(11)
+                    ?.replace(HTML_TAG, " ")
+                    ?.replace(WS, " ")
+                    ?.trim()
+                    ?.take(160)
+                    ?.ifBlank { null }
 
                 if (allDay) {
                     // Eventos de dia inteiro vêm em meia-noite UTC; o fim é exclusivo.
@@ -89,6 +96,7 @@ object CalendarSource {
                         color = color,
                         openUri = openUri,
                         moveKey = moveKey,
+                        description = description,
                     )
                 } else {
                     if (evEnd <= now) continue
@@ -102,6 +110,7 @@ object CalendarSource {
                         color = color,
                         openUri = openUri,
                         moveKey = moveKey,
+                        description = description,
                     )
                 }
             }
@@ -109,4 +118,7 @@ object CalendarSource {
         // O mesmo evento pode vir de duas agendas (ex.: vivo + Google): mantém um só.
         return items.distinctBy { Triple(it.title.trim().lowercase(), it.startMillis, it.endMillis) }
     }
+
+    private val HTML_TAG = Regex("<[^>]+>")
+    private val WS = Regex("\\s+")
 }

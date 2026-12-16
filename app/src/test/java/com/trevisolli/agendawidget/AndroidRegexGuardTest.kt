@@ -10,14 +10,17 @@ import java.io.File
  */
 class AndroidRegexGuardTest {
     @Test fun semRecursosDeRegexQueOAndroidNaoTem() {
-        val forbidden = listOf("(?U)", "UNICODE_CHARACTER_CLASS", "(?U:")
-        val offenders = File("src/main/java").walkTopDown()
+        val forbiddenFlag = Regex("""\(\?[a-zA-Z]*U[a-zA-Z]*[:)]""")
+        val files = File("src/main/java").walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
-            .flatMap { f -> f.readLines().mapIndexedNotNull { i, line ->
-                val code = line.substringBefore("//")
-                if (forbidden.any { it in code }) "${f.name}:${i + 1}" else null
-            } }
             .toList()
+        assertTrue("Nenhum arquivo Kotlin encontrado em src/main/java", files.isNotEmpty())
+        val offenders = files.flatMap { f ->
+            f.readLines().mapIndexedNotNull { i, line ->
+                val code = line.replace(Regex("(?<!http:)(?<!https:)//.*$"), "")
+                if ("UNICODE_CHARACTER_CLASS" in code || forbiddenFlag.containsMatchIn(code)) "${f.name}:${i + 1}" else null
+            }
+        }
         assertTrue("Regex não suportado no Android em: $offenders", offenders.isEmpty())
     }
 }

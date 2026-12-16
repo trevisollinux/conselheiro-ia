@@ -128,19 +128,20 @@ object Trash {
         o.optString("description").takeIf { it.isNotBlank() }?.let { body.put("description", it) }
         o.optString("project").takeIf { it.isNotBlank() }?.let { body.put("project_id", it) }
         o.optJSONObject("due")?.let { due ->
+            val zone = java.time.ZoneId.systemDefault()
             val recurring = due.optBoolean("is_recurring")
-            val datetime = due.optString("datetime").takeIf { !due.isNull("datetime") && it.isNotBlank() }
+            val parsed = TodoistSource.parseDue(due, zone)
             when {
                 // Recorrente: a regra em texto traz a repetição de volta.
-                recurring && due.optString("string").isNotBlank() ->
+                recurring && !due.isNull("string") && due.optString("string").isNotBlank() ->
                     body.put("due_string", due.optString("string")).put("due_lang", due.optString("lang", "en"))
-                // Hora "flutuante" (sem fuso) vira UTC, como a API pede.
-                datetime != null -> body.put(
-                    "due_datetime",
-                    TodoistSource.parseDue(due, java.time.ZoneId.systemDefault())
-                        ?.let { java.time.Instant.ofEpochMilli(it.first).toString() } ?: datetime,
-                )
-                due.optString("date").isNotBlank() -> body.put("due_date", due.optString("date").take(10))
+                // Hora (seja em "datetime" ou em "date" ISO com hora na API v1) vira UTC.
+                parsed != null && !parsed.second ->
+                    body.put("due_datetime", java.time.Instant.ofEpochMilli(parsed.first).toString())
+                parsed != null ->
+                    body.put("due_date", java.time.Instant.ofEpochMilli(parsed.first).atZone(zone).toLocalDate().toString())
+                !due.isNull("date") && due.optString("date").isNotBlank() ->
+                    body.put("due_date", due.optString("date").take(10))
             }
         }
         val res = Http.postJson("https://api.todoist.com/api/v1/tasks", mapOf("Authorization" to "Bearer $token"), body)

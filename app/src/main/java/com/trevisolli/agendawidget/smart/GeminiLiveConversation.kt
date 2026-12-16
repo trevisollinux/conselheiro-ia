@@ -94,41 +94,49 @@ internal object GeminiLiveConversation {
                         i = end
                     }
                 }
+                val closing = AtomicBoolean(false)
                 beginRecording(audio)
                 val mic = launch(Dispatchers.IO) {
                     val samples = ShortArray(WakeAudio.FRAME)
                     // Envia quadros durante a fala + 800 ms após parar de falar (economiza tokens de áudio no silêncio).
                     var speechHangoverUntil = SystemClock.elapsedRealtime() + 2_500L
                     var silenceKeepAliveAt = 0L
-                    while (active()) {
-                        currentCoroutineContext().ensureActive()
-                        val count = read(audio, samples)
-                        if (count == 0) {
-                            delay(20)
-                            continue
+                    try {
+                        while (active() && !closing.get()) {
+                            currentCoroutineContext().ensureActive()
+                            val count = read(audio, samples)
+                            if (count == 0) {
+                                delay(20)
+                                continue
+                            }
+                            if (!active() || closing.get()) break
+                            if (!echoEnabled && player.isPlaying()) continue
+                            val now = SystemClock.elapsedRealtime()
+                            val talking = WakeAudio.isSpeech(samples, count, 55.0)
+                            if (!player.isPlaying() && talking) {
+                                lastSpeech.set(now)
+                                awaitingAudio.set(true)
+                                lastActivity.set(now)
+                                speechHangoverUntil = now + 850L
+                            }
+                            if (talking || now <= speechHangoverUntil) {
+                                sendAudio(socket, WakeAudio.pcm(samples, count))
+                            } else if (now >= silenceKeepAliveAt) {
+                                // Pulso curto de silêncio para o VAD do servidor fechar o turno sem gastar stream contínuo.
+                                silenceKeepAliveAt = now + 450L
+                                sendAudio(socket, ByteArray(640))
+                            }
                         }
-                        if (!active()) break
-                        if (!echoEnabled && player.isPlaying()) continue
-                        val now = SystemClock.elapsedRealtime()
-                        val talking = WakeAudio.isSpeech(samples, count, 55.0)
-                        if (!player.isPlaying() && talking) {
-                            lastSpeech.set(now)
-                            awaitingAudio.set(true)
-                            lastActivity.set(now)
-                            speechHangoverUntil = now + 850L
-                        }
-                        if (talking || now <= speechHangoverUntil) {
-                            sendAudio(socket, WakeAudio.pcm(samples, count))
-                        } else if (now >= silenceKeepAliveAt) {
-                            // Pulso curto de silêncio para o VAD do servidor fechar o turno sem gastar stream contínuo.
-                            silenceKeepAliveAt = now + 450L
-                            sendAudio(socket, ByteArray(640))
-                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!closing.get()) throw e
                     }
                 }
                 try {
                     receiveTurns(context, socket, inbox, player, lastActivity, active, allowPersonal)
                 } finally {
+                    closing.set(true)
                     mic.cancel()
                     runCatching { audio.stop() }
                     mic.join()
@@ -157,34 +165,52 @@ internal object GeminiLiveConversation {
         try {
         var ending = false
         var goodbyeHasAudio = false
+        val inFlightTools = java.util.concurrent.atomic.AtomicInteger(0)
+        val cancelledToolIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         while (active()) {
             val next = withTimeoutOrNull(250) { inbox.receiveCatching() }
             if (next == null) {
-                if (!player.isPlaying() && SystemClock.elapsedRealtime() - lastActivity.get() >= IDLE_MS) return@coroutineScope
+                // Não encerra por ociosidade enquanto uma ferramenta (ex.: busca IMAP) estiver rodando.
+                if (inFlightTools.get() == 0 && !player.isPlaying() && SystemClock.elapsedRealtime() - lastActivity.get() >= IDLE_MS) return@coroutineScope
                 continue
             }
             next.exceptionOrNull()?.let { throw it }
             val message = next.getOrNull() ?: return@coroutineScope
+            message.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { ids ->
+                for (i in 0 until ids.length()) {
+                    ids.optString(i).takeIf { it.isNotBlank() }?.let { cancelledToolIds += it }
+                }
+            }
             val calls = message.optJSONObject("toolCall")?.optJSONArray("functionCalls")
             if (calls != null) {
                 val snapshotCalls = List(calls.length()) { calls.optJSONObject(it) }.filterNotNull()
                 if (snapshotCalls.any { it.optString("name") == GeminiLiveTools.END }) ending = true
+                lastActivity.set(SystemClock.elapsedRealtime())
+                inFlightTools.incrementAndGet()
                 // Executa ferramentas fora do loop de leitura do WebSocket para não entupir o canal durante buscas IMAP.
                 launch(Dispatchers.IO) {
-                    val responses = JSONArray()
-                    for (call in snapshotCalls) {
-                        if (!active()) return@launch
-                        val name = call.optString("name")
-                        val response = runCatching {
-                            GeminiLiveTools.answer(context, name, call.optJSONObject("args") ?: JSONObject(), allowPersonal)
-                        }.getOrElse { JSONObject().put("result", "Erro ao consultar: ${it.message?.take(80)}") }
-                        if (!active()) return@launch
-                        val item = JSONObject().put("name", name).put("response", response)
-                        call.optString("id").takeIf(String::isNotBlank)?.let { item.put("id", it) }
-                        responses.put(item)
+                    try {
+                        val responses = JSONArray()
+                        for (call in snapshotCalls) {
+                            if (!active()) return@launch
+                            val callId = call.optString("id").takeIf { !call.isNull("id") && it.isNotBlank() }
+                            if (callId != null && callId in cancelledToolIds) continue
+                            val name = call.optString("name")
+                            val response = runCatching {
+                                GeminiLiveTools.answer(context, name, call.optJSONObject("args") ?: JSONObject(), allowPersonal)
+                            }.getOrElse { JSONObject().put("result", "Erro ao consultar: ${it.message?.take(80)}") }
+                            if (!active() || (callId != null && callId in cancelledToolIds)) continue
+                            val item = JSONObject().put("name", name).put("response", response)
+                            callId?.let { item.put("id", it) }
+                            responses.put(item)
+                        }
+                        lastActivity.set(SystemClock.elapsedRealtime())
+                        if (responses.length() > 0) {
+                            runCatching { send(socket, JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses))) }
+                        }
+                    } finally {
+                        inFlightTools.decrementAndGet()
                     }
-                    lastActivity.set(SystemClock.elapsedRealtime())
-                    runCatching { send(socket, JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses))) }
                 }
             }
             val content = message.optJSONObject("serverContent") ?: continue

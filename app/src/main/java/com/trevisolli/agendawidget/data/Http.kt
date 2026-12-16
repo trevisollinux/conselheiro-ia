@@ -54,7 +54,7 @@ internal object Http {
         client().newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
             if (!res.isSuccessful) throw IOException("HTTP ${res.code} ${text.take(3000)}")
-            return if (text.isBlank()) JSONObject() else JSONObject(text)
+            return parseJsonOrIo(text)
         }
     }
 
@@ -85,7 +85,17 @@ internal object Http {
         client().newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
             if (!res.isSuccessful) throw IOException("HTTP ${res.code} ${text.take(3000)}")
-            return if (text.isBlank()) JSONObject() else JSONObject(text)
+            return parseJsonOrIo(text)
+        }
+    }
+
+    private fun parseJsonOrIo(text: String): JSONObject {
+        if (text.isBlank()) return JSONObject()
+        return try {
+            JSONObject(text)
+        } catch (e: org.json.JSONException) {
+            // Portal cativo de Wi-Fi / proxy devolve HTML com HTTP 200: trata como erro de rede (não apaga áudio da fila).
+            throw IOException("Resposta inválida do servidor", e)
         }
     }
 }

@@ -97,10 +97,16 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
         busy = true
         messages = messages + ChatMessage(fromUser = true, text = t)
         scope.launch {
-            Assistant.handle(context, t)
-            messages = ChatStore.all(context)
-            busy = false
-            onChanged()
+            try {
+                Assistant.handle(context, t)
+            } catch (e: Exception) {
+                com.trevisolli.agendawidget.smart.FailLog.add(context, "Conversa", e)
+                Toast.makeText(context, "Erro ao processar: ${e.message?.take(80)}", Toast.LENGTH_SHORT).show()
+            } finally {
+                messages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ChatStore.all(context) }
+                busy = false
+                onChanged()
+            }
         }
     }
 
@@ -156,27 +162,36 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
 
     /** Manda a foto para o Consigliere: decodifica QR Pix (se houver), lê texto e manda para a IA/regras. */
     fun sendPhoto(load: suspend () -> android.graphics.Bitmap?) {
+        if (busy || inlineRecorder != null) return
         val caption = input.trim()
         input = ""
         busy = true
         messages = messages + ChatMessage(fromUser = true, text = "📷 …")
         scope.launch {
-            val bitmap = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() } }.getOrNull()
-            if (bitmap == null) {
-                Toast.makeText(context, "Não consegui abrir a imagem", Toast.LENGTH_SHORT).show()
-            } else {
-                val (jpeg, extracted) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val qrs = com.trevisolli.agendawidget.smart.PdfBillReader.decodePixQrCodes(bitmap)
-                    val ocr = runCatching { com.trevisolli.agendawidget.smart.ImageReader.ocr(bitmap) }.getOrDefault("")
-                    val bytes = com.trevisolli.agendawidget.smart.ImageReader.toJpeg(bitmap)
-                    bitmap.recycle()
-                    bytes to com.trevisolli.agendawidget.smart.PdfBillReader.Extracted(ocr, qrs)
+            var bitmap: android.graphics.Bitmap? = null
+            try {
+                bitmap = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() } }.getOrNull()
+                if (bitmap == null) {
+                    Toast.makeText(context, "Não consegui abrir a imagem", Toast.LENGTH_SHORT).show()
+                } else {
+                    val bmp = bitmap
+                    val (jpeg, extracted) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val qrs = com.trevisolli.agendawidget.smart.PdfBillReader.decodePixQrCodes(bmp)
+                        val ocr = runCatching { com.trevisolli.agendawidget.smart.ImageReader.ocr(bmp) }.getOrDefault("")
+                        val bytes = com.trevisolli.agendawidget.smart.ImageReader.toJpeg(bmp)
+                        bytes to com.trevisolli.agendawidget.smart.PdfBillReader.Extracted(ocr, qrs)
+                    }
+                    Assistant.handleImage(context, jpeg, extracted.text, caption, extracted.pixPayloads)
                 }
-                Assistant.handleImage(context, jpeg, extracted.text, caption, extracted.pixPayloads)
+            } catch (e: Exception) {
+                com.trevisolli.agendawidget.smart.FailLog.add(context, "Foto na conversa", e)
+                Toast.makeText(context, "Erro ao ler imagem: ${e.message?.take(80)}", Toast.LENGTH_SHORT).show()
+            } finally {
+                bitmap?.let { if (!it.isRecycled) it.recycle() }
+                messages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ChatStore.all(context) }
+                busy = false
+                onChanged()
             }
-            messages = ChatStore.all(context)
-            busy = false
-            onChanged()
         }
     }
 
@@ -192,12 +207,33 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
     }
 
     // Foto em resolução cheia (a miniatura do TakePicturePreview é pequena demais para ler letra de mão).
+    val photoFile = remember {
+        java.io.File(java.io.File(context.cacheDir, "photos").apply { mkdirs() }, "foto.jpg")
+    }
     val photoUri = remember {
-        val dir = java.io.File(context.cacheDir, "photos").apply { mkdirs() }
-        androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", java.io.File(dir, "foto.jpg"))
+        androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", photoFile)
     }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) sendPhoto { com.trevisolli.agendawidget.smart.ImageReader.loadBitmap(context, photoUri) }
+        if (ok) {
+            sendPhoto {
+                try {
+                    com.trevisolli.agendawidget.smart.ImageReader.loadBitmap(context, photoUri)
+                } finally {
+                    photoFile.delete()
+                }
+            }
+        } else {
+            photoFile.delete()
+        }
+    }
+    fun launchCamera() {
+        runCatching { takePicture.launch(photoUri) }.onFailure {
+            Toast.makeText(context, "Não consegui abrir a câmera.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchCamera()
+        else Toast.makeText(context, "Permita a câmera para tirar fotos na conversa.", Toast.LENGTH_SHORT).show()
     }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) sendPhoto { com.trevisolli.agendawidget.smart.ImageReader.loadBitmap(context, uri) }
@@ -410,7 +446,12 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
                 androidx.compose.material3.DropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }) {
                     androidx.compose.material3.DropdownMenuItem(text = { Text("📷 Tirar foto") }, onClick = {
                         photoMenu = false
-                        takePicture.launch(photoUri)
+                        // ZXing declara CAMERA no manifesto final: sem pedir antes, ACTION_IMAGE_CAPTURE lança SecurityException.
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            launchCamera()
+                        } else {
+                            cameraPermission.launch(Manifest.permission.CAMERA)
+                        }
                     })
                     androidx.compose.material3.DropdownMenuItem(text = { Text("🎙️ Gravar conversa ou reunião") }, onClick = {
                         photoMenu = false
@@ -423,13 +464,16 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
                     })
                     androidx.compose.material3.DropdownMenuItem(text = { Text("🖼️ Escolher da galeria") }, onClick = {
                         photoMenu = false
-                        pickPhoto.launch(
-                            androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
+                        runCatching {
+                            pickPhoto.launch(
+                                androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        }.onFailure { Toast.makeText(context, "Não consegui abrir a galeria.", Toast.LENGTH_SHORT).show() }
                     })
                     androidx.compose.material3.DropdownMenuItem(text = { Text("📄 Ler boleto ou PDF") }, onClick = {
                         photoMenu = false
-                        pickPdf.launch(arrayOf("application/pdf"))
+                        runCatching { pickPdf.launch(arrayOf("application/pdf")) }
+                            .onFailure { Toast.makeText(context, "Não consegui abrir o seletor de arquivos.", Toast.LENGTH_SHORT).show() }
                     })
                 }
             }

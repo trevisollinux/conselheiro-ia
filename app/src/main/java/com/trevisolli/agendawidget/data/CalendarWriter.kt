@@ -18,7 +18,8 @@ object CalendarWriter {
     data class Cal(val id: Long, val name: String, val account: String, val primary: Boolean)
 
     fun canWrite(context: Context) =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
     fun writableCalendars(context: Context): List<Cal> {
         if (!CalendarSource.hasPermission(context)) return emptyList()
@@ -62,8 +63,9 @@ object CalendarWriter {
             if (!description.isNullOrBlank()) put(CalendarContract.Events.DESCRIPTION, description.take(2000))
             if (time != null) {
                 val start = date.atTime(time).atZone(zone)
+                val safeMin = durationMin.coerceIn(5, 1440).toLong()
                 put(CalendarContract.Events.DTSTART, start.toInstant().toEpochMilli())
-                put(CalendarContract.Events.DTEND, start.plusMinutes(durationMin.toLong()).toInstant().toEpochMilli())
+                put(CalendarContract.Events.DTEND, start.plusMinutes(safeMin).toInstant().toEpochMilli())
                 put(CalendarContract.Events.EVENT_TIMEZONE, zone.id)
             } else {
                 // Dia inteiro: meia-noite UTC, como o Android exige.

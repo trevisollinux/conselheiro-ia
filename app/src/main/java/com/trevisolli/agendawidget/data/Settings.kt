@@ -122,7 +122,8 @@ class Settings(context: Context) {
     fun markSeen(key: String): Boolean = synchronized(seenLock) {
         val seen = prefs.getStringSet("seen", emptySet()).orEmpty()
         if (key in seen) return false
-        val next = if (seen.size > 2000) setOf(key) else seen + key
+        // Poda gradual (~500 mais antigas) em vez de zerar todas as 2.000 de uma vez.
+        val next = if (seen.size > 2000) seen.drop(500).toSet() + key else seen + key
         prefs.edit().putStringSet("seen", next).apply()
         return true
     }
@@ -225,7 +226,7 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putInt("brief_evening_hour", value).apply()
 
     /** Tarefas concluídas pelo widget hoje (reserva caso a API de concluídas falhe). */
-    fun logCompletion(title: String) {
+    fun logCompletion(title: String) = synchronized(completionLock) {
         val today = java.time.LocalDate.now().toString()
         val kept = prefs.getStringSet("completions", emptySet()).orEmpty().filter { it.startsWith(today) }.toSet()
         prefs.edit().putStringSet("completions", kept + "$today|$title").apply()
@@ -368,12 +369,15 @@ class Settings(context: Context) {
             Secrets.put(prefs, "mail_password", mailPass)
             prefs.edit().putString("mail_address", mailAddr)
                 .putLong("mail_generation", prefs.getLong("mail_generation", 0) + 1)
-                .remove("mail_uid").remove("mail_uid_validity").apply()
+                .remove("mail_uid").remove("mail_uid_validity").remove("mail_peeked")
+                .remove("mail_ok").remove("mail_error").remove("mail_count").apply()
         }
         if (json.has("speakWidget")) speakWidgetReplies = json.optBoolean("speakWidget")
         if (json.has("liveVoice")) geminiLiveVoice = json.optBoolean("liveVoice")
         userName = json.optString("name")
-        city = json.optString("city")
+        val importedCity = json.optString("city")
+        if (importedCity.isNotBlank()) useLocation = false
+        city = importedCity
         cityLat = json.optDouble("lat", 0.0)
         cityLon = json.optDouble("lon", 0.0)
         notionLastScan = 0
@@ -383,6 +387,7 @@ class Settings(context: Context) {
 
     private companion object {
         val seenLock = Any()
+        val completionLock = Any()
         const val PREFIX = "consigliere1:"
     }
 }
@@ -396,12 +401,22 @@ enum class Range(val label: String, val from: Long, val to: Long) {
     MONTH("Mês", 0, 31),
     ;
 
-    /** Atrasados entram nos períodos que começam hoje; o resto, se cair dentro do período. */
-    fun includes(item: AgendaItem, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Boolean {
+    /** Atrasados entram nos períodos que começam hoje; eventos multi-dia ou noturnos entram se cruzam a janela. */
+    fun includes(
+        item: AgendaItem,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        today: java.time.LocalDate = java.time.LocalDate.now(zone),
+    ): Boolean {
         if (item.overdue) return from == 0L
-        val date = java.time.Instant.ofEpochMilli(item.startMillis).atZone(zone).toLocalDate()
-        val today = java.time.LocalDate.now(zone)
-        return !date.isBefore(today.plusDays(from)) && !date.isAfter(today.plusDays(to))
+        val winStart = today.plusDays(from)
+        val winEnd = today.plusDays(to)
+        val startDate = java.time.Instant.ofEpochMilli(item.startMillis).atZone(zone).toLocalDate()
+        val endDate = item.endMillis?.let { endMs ->
+            // Fim exclusivo (meia-noite seguinte em dia inteiro): subtrai 1 ms para achar o último dia inclusivo.
+            val lastMs = if (endMs > item.startMillis) endMs - 1L else endMs
+            java.time.Instant.ofEpochMilli(lastMs).atZone(zone).toLocalDate()
+        } ?: startDate
+        return !endDate.isBefore(winStart) && !startDate.isAfter(winEnd)
     }
 }
 

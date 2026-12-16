@@ -40,8 +40,8 @@ class ParsersTest {
     }
 
     @Test fun boletoComValorEVencimento() {
-        val linha = "23793.38128 60000.000003 00000.000400 1 84340000012345"
-        val b = Bills.find("Sua fatura de R$ 123,45 vence em 20/11/2026. Linha: $linha", "Claro").single()
+        val linha = "23793.38128 60000.000004 00000.000406 8 84340000012345"
+        val b = Bills.find("Sua fatura de R$ 123,45 vence em 20/11/2026. Linha: $linha", "Claro", today).single()
         assertEquals("boleto", b.kind)
         assertEquals(47, b.code.length)
         assertEquals("R$ 123,45", b.value)
@@ -76,8 +76,8 @@ class ParsersTest {
     }
 
     @Test fun pixCopiaEColaPreservaEspacos() {
-        val payload = "00020126580014br.gov.bcb.pix0136TESTEDEFORMATO12345678901234567890520400005912ESCOLA TESTE6304ABCD"
-        assertEquals(payload, Bills.find("Pix copia e cola: $payload", "Creche").single().code)
+        val payload = "00020126580014br.gov.bcb.pix0136TESTEDEFORMATO12345678901234567890125204000053039865802BR5912ESCOLA TESTE6009SAO PAULO63048102"
+        assertEquals(payload, Bills.find("Pix copia e cola: $payload", "Creche", today).single().code)
     }
 
     @Test fun whatsappJuntaAcaoComHorarioSemJuntarConversasSoltas() {
@@ -125,7 +125,7 @@ class ParsersTest {
 
     @Test fun boletoReconheceNbspHifenQuebraDeLinhaEFatorFebraban() {
         // &nbsp; (\u00A0) e quebra de linha no meio da linha digitável do Itaú (341), fator 1656 = 10/12/2026, valor R$ 642,80.
-        val itauMultiline = "34191.79001\u00A001043.510047\n91020.150008\u00A08\u00A016560000064280"
+        val itauMultiline = "34191.79001\u00A001043.510047\n91020.150008\u00A09\u00A016560000064280"
         val b = Bills.find("Segue boleto do condomínio:\nBeneficiário: CONDOMINIO ED AURORA\n$itauMultiline", "Administradora", LocalDate.of(2026, 12, 5)).single()
         assertEquals("boleto", b.kind)
         assertEquals("Itaú", b.institution)
@@ -134,7 +134,7 @@ class ParsersTest {
         assertEquals(LocalDate.of(2026, 12, 10), b.due)
 
         // Concessionária (48 dígitos com hífens: Energia / Gás, valor R$ 143,59).
-        val luz = "83670000001-7 43590024020-9 02405000243-5 83121010211-0"
+        val luz = "83640000001-1 43590024020-9 02405000243-5 83121010211-5"
         val contaLuz = Bills.find("Fatura de energia vence em 18/11/2026:\n$luz", "Enel", today).single()
         assertEquals("boleto", contaLuz.kind)
         assertEquals(48, contaLuz.code.length)
@@ -143,8 +143,8 @@ class ParsersTest {
     }
 
     @Test fun bolePixUneQrCodePixELinhaDigitavelNumUnicoCardRico() {
-        val linha = "34191.79001 01043.510047 91020.150008 8 16560000064280"
-        val qrPix = "00020101021226580014br.gov.bcb.pix2536pix.exemplo.com/qr/v2/cobv/abc1234565204000053039865406642.805802BR5920CONDOMINIO ED AURORA6009SAO PAULO6304ABCD"
+        val linha = "34191.79001 01043.510047 91020.150008 9 16560000064280"
+        val qrPix = "00020101021226580014br.gov.bcb.pix2536pix.exemplo.com/qr/v2/cobv/abc1234565204000053039865406642.805802BR5920CONDOMINIO ED AURORA6009SAO PAULO63048105"
         val extracted = "Referente a: Taxa condominial Dez/2026\nLinha digitável: $linha\nPix copia e cola: $qrPix"
         val bill = Bills.find(extracted, "Administradora", LocalDate.of(2026, 12, 5)).single()
         assertTrue(Bills.isHybridBolePix(bill))
@@ -251,5 +251,85 @@ class DatasComNumerosTest {
         assertEquals(LocalDate.of(2026, 12, 15), RuleParser.parse("reunião 15.12", today).date)
         assertEquals(LocalDate.of(2026, 12, 15), RuleParser.parse("reunião 15-12", today).date)
         assertEquals(LocalDate.of(2027, 3, 5), RuleParser.parse("consulta 5/3", today).date)
+    }
+}
+
+/** Regressões críticas da Fase 1: NF-e, CRC16 Pix, estorno em fatura, virada de ano, rota offline, meia-noite e multi-dia. */
+class ConfiabilidadeFase1Test {
+    @Test fun chaveNfeDe44DigitosNaoViraBoleto() {
+        val nfe = "35261212345678000199550010000012341000012345"
+        val email = "Segue sua nota fiscal (documento NF-e). Chave de acesso: $nfe"
+        assertTrue(Bills.find(email, "Loja", LocalDate.of(2026, 12, 15)).isEmpty())
+    }
+
+    @Test fun faturaCartaoComEstornoEBoletoValidoAindaEhAceita() {
+        val linha = "34191.79001 01043.510047 91020.150008 9 16560000064280"
+        val email = "Fatura do cartão\nEstorno realizado R$ 20,00\nMulta por atraso R$ 2,00\nLinha digitável: $linha"
+        val b = Bills.find(email, "Nubank", LocalDate.of(2026, 12, 5)).single()
+        // Prioriza o valor do código de barras (R$ 642,80), não o "R$ 20,00" do estorno ou "R$ 2,00" da multa.
+        assertEquals("R$ 642,80", b.value)
+        assertEquals(LocalDate.of(2026, 12, 10), b.due)
+    }
+
+    @Test fun pixComCrcInvalidoRejeitadoEQuebradoEmLinhasAceito() {
+        val badCrc = "00020126580014br.gov.bcb.pix0136TESTEDEFORMATO12345678901234567890125204000053039865802BR5912ESCOLA TESTE6009SAO PAULO6304FFFF"
+        assertTrue(Bills.find("Pix copia e cola: $badCrc", "Creche", LocalDate.of(2026, 12, 15)).isEmpty())
+
+        val wrapped = "00020126580014br.gov.bcb.pix0136TESTEDEFORMATO1234567890123456789012\n5204000053039865802BR5912ESCOLA TESTE6009SAO PAULO63048102"
+        val bill = Bills.find("Pix copia e cola:\n$wrapped", "Creche", LocalDate.of(2026, 12, 15)).single()
+        assertFalse(bill.code.contains('\n'))
+        assertTrue(BillDetails.isValidPixCrc(bill.code))
+    }
+
+    @Test fun vencimentoSemAnoEmDezembroRolaParaAnoSeguinte() {
+        val b = Bills.find("Pagar condomínio R$ 400,00. Vencimento 05/01.", "Síndico", LocalDate.of(2026, 12, 20)).single()
+        assertEquals(LocalDate.of(2027, 1, 5), b.due)
+    }
+
+    @Test fun comandoDeRotaOfflineNaoCrasha() {
+        val act = Assistant.rulesActionsForTest("como chego no shopping")
+        assertTrue(act != null && act.contains("shopping"))
+    }
+
+    @Test fun sugestaoNaoExpiraEntreMeiaNoiteEUmaHora() {
+        val s = Suggestion(
+            title = "Dentista",
+            date = LocalDate.of(2026, 12, 16),
+            time = LocalTime.of(15, 0),
+            kind = Kind.EVENT,
+            origin = "WhatsApp",
+            text = "dentista às 15h",
+        )
+        assertFalse(SuggestionStore.expired(s, java.time.LocalDateTime.of(2026, 12, 16, 0, 30)))
+        assertTrue(SuggestionStore.expired(s, java.time.LocalDateTime.of(2026, 12, 16, 16, 30)))
+    }
+
+    @Test fun memoriaNaoSequestraPerguntaDeAgenda() {
+        val facts = listOf(Memory.Fact(text = "A festa de aniversário da tia é no restaurante"))
+        assertNull(Memory.matchFact(facts, "O que tenho amanhã?"))
+        assertTrue(Memory.matchFact(facts, "Onde é o aniversário da tia?") != null)
+    }
+
+    @Test fun eventoMultiDiaContinuaVisivelEmHoje() {
+        val zone = java.time.ZoneId.of("America/Sao_Paulo")
+        val today = LocalDate.of(2026, 12, 15)
+        val item = com.trevisolli.agendawidget.data.AgendaItem(
+            title = "Viagem",
+            source = com.trevisolli.agendawidget.data.Source.CALENDAR,
+            startMillis = LocalDate.of(2026, 12, 12).atStartOfDay(zone).toInstant().toEpochMilli(),
+            endMillis = LocalDate.of(2026, 12, 18).atStartOfDay(zone).toInstant().toEpochMilli(),
+            dateOnly = true,
+            overdue = false,
+            color = 0,
+            openUri = null,
+        )
+        assertTrue(com.trevisolli.agendawidget.data.Range.DAY.includes(item, zone, today))
+    }
+
+    @Test fun voiceQueuePreservaMimeDosFormatosDeAudio() {
+        for (mime in listOf("audio/ogg", "audio/mp3", "audio/wav", "audio/mp4", "audio/flac", "audio/aac")) {
+            val ext = VoiceQueue.extensionFor(mime)
+            assertEquals(mime, VoiceQueue.mimeFor(ext))
+        }
     }
 }

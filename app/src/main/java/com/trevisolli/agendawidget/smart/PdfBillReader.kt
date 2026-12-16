@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit
 internal object PdfBillReader {
     private const val MAX_PAGES = 3
     private const val TARGET_LONG_SIDE = 1900
+    private const val MAX_PIXELS = 3_000_000
     const val MAX_PDF_BYTES = 8 * 1024 * 1024L
 
     data class Extracted(
@@ -47,9 +48,30 @@ internal object PdfBillReader {
 
     /** Extrai texto + QR Codes Pix de uma imagem (print ou foto de boleto). */
     fun extractFromBitmap(bitmap: Bitmap, preReadOcr: String? = null): Extracted {
-        val qrs = decodePixQrCodes(bitmap)
-        val ocr = preReadOcr ?: ocrBlocking(bitmap)
-        return Extracted(ocr, qrs)
+        val longest = maxOf(bitmap.width, bitmap.height)
+        val work = if (longest > TARGET_LONG_SIDE) {
+            val scale = TARGET_LONG_SIDE.toFloat() / longest
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else bitmap
+        return try {
+            val qrs = decodePixQrCodes(work)
+            val ocr = preReadOcr ?: run {
+                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                try {
+                    ocrBlocking(recognizer, work).first
+                } finally {
+                    recognizer.close()
+                }
+            }
+            Extracted(ocr, qrs)
+        } finally {
+            if (work !== bitmap) work.recycle()
+        }
     }
 
     /** Extrai texto + QR Codes Pix de um PDF aberto via ContentResolver (ex.: WhatsApp → Compartilhar). */
@@ -85,23 +107,35 @@ internal object PdfBillReader {
                 if (pages <= 0) return null
                 val texts = ArrayList<String>(pages)
                 val qrs = LinkedHashSet<String>()
-                for (i in 0 until pages) {
-                    renderer.openPage(i).use { page ->
-                        val longest = maxOf(page.width, page.height).coerceAtLeast(1)
-                        val scale = (TARGET_LONG_SIDE.toFloat() / longest).coerceIn(1f, 3.5f)
-                        val w = (page.width * scale).toInt().coerceAtLeast(1)
-                        val h = (page.height * scale).toInt().coerceAtLeast(1)
-                        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            Canvas(bitmap).drawColor(Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            qrs += decodePixQrCodes(bitmap)
-                            val pageText = ocrBlocking(bitmap)
-                            if (pageText.isNotBlank()) texts += pageText
-                        } finally {
-                            bitmap.recycle()
+                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                try {
+                    for (i in 0 until pages) {
+                        renderer.openPage(i).use { page ->
+                            val longest = maxOf(page.width, page.height).coerceAtLeast(1)
+                            var scale = (TARGET_LONG_SIDE.toFloat() / longest).coerceIn(0.1f, 3.5f)
+                            val rawPixels = page.width * scale * page.height * scale
+                            if (rawPixels > MAX_PIXELS) {
+                                scale *= kotlin.math.sqrt(MAX_PIXELS.toFloat() / rawPixels)
+                            }
+                            val w = (page.width * scale).toInt().coerceAtLeast(1)
+                            val h = (page.height * scale).toInt().coerceAtLeast(1)
+                            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            var ocrDone = false
+                            try {
+                                Canvas(bitmap).drawColor(Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                qrs += decodePixQrCodes(bitmap)
+                                val (pageText, completed) = ocrBlocking(recognizer, bitmap)
+                                ocrDone = completed
+                                if (pageText.isNotBlank()) texts += pageText
+                            } finally {
+                                // Se o OCR deu timeout, deixa o GC reciclar para evitar acesso concorrente no ML Kit.
+                                if (ocrDone) bitmap.recycle()
+                            }
                         }
                     }
+                } finally {
+                    recognizer.close()
                 }
                 Extracted(texts.joinToString("\n"), qrs.toList())
             }
@@ -117,10 +151,8 @@ internal object PdfBillReader {
         fun checkRegion(x: Int, y: Int, w: Int, h: Int) {
             if (w < 64 || h < 64) return
             decodeSingleQr(bitmap, x, y, w, h)?.let { text ->
-                val trimmed = text.trim()
-                if (trimmed.startsWith("000201") || "br.gov.bcb.pix" in trimmed.lowercase(Locale.ROOT)) {
-                    found += trimmed
-                }
+                val parsed = BillDetails.parsePixEmv(text)
+                if (parsed != null) found += parsed.payload
             }
         }
 
@@ -168,14 +200,14 @@ internal object PdfBillReader {
         return null
     }
 
-    private fun ocrBlocking(bitmap: Bitmap): String = runCatching {
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private fun ocrBlocking(recognizer: com.google.mlkit.vision.text.TextRecognizer, bitmap: Bitmap): Pair<String, Boolean> =
         try {
-            Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)), 18, TimeUnit.SECONDS).text
-        } finally {
-            recognizer.close()
+            Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)), 18, TimeUnit.SECONDS).text to true
+        } catch (_: java.util.concurrent.TimeoutException) {
+            "" to false
+        } catch (_: Exception) {
+            "" to true
         }
-    }.getOrDefault("")
 
     private fun copyBounded(input: java.io.InputStream, output: java.io.OutputStream, maxBytes: Long): Boolean {
         val buf = ByteArray(32 * 1024)

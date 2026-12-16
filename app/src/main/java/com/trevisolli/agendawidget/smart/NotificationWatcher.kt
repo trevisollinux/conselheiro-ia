@@ -92,8 +92,11 @@ class NotificationWatcher : NotificationListenerService() {
         val cutOff = System.currentTimeMillis() - 2 * 3_600_000L
         val messageTime = n.`when`.takeIf { it > 0 } ?: sbn.postTime
         val messages = style?.messages.orEmpty().mapNotNull { item ->
+            // No MessagingStyle do Android, person == null ou igual a style.user é mensagem enviada pelo próprio usuário.
+            val person = item.person
+            if (person == null || isSelf(person, style?.user)) return@mapNotNull null
             val text = item.text?.toString()?.trim()?.take(4000)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val senderName = item.person?.name?.toString().orEmpty().ifBlank { title }
+            val senderName = person.name?.toString().orEmpty().ifBlank { title }
             Incoming(senderName, text, item.timestamp.takeIf { it > 0 } ?: messageTime)
         }.ifEmpty {
             if (summary) emptyList()
@@ -150,6 +153,24 @@ class NotificationWatcher : NotificationListenerService() {
 
     private fun dateOf(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate()
 
+    private fun isSelf(person: androidx.core.app.Person, self: androidx.core.app.Person?): Boolean {
+        if (self == null) return false
+        val pKey = person.key?.takeIf { it.isNotBlank() }
+        val sKey = self.key?.takeIf { it.isNotBlank() }
+        if (pKey != null && sKey != null) return pKey == sKey
+        val pName = person.name?.toString()?.trim().orEmpty()
+        val sName = self.name?.toString()?.trim().orEmpty()
+        return pName.isNotBlank() && sName.isNotBlank() && pName.equals(sName, ignoreCase = true)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        super.onNotificationRemoved(sbn)
+        if (sbn.packageName in WHATSAPP || sbn.packageName == "org.telegram.messenger") {
+            val title = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            if (title.isNotBlank()) ReplyHub.remove(title)
+        }
+    }
+
     /** O Android às vezes derruba o leitor (bateria, atualização): pede para religar. */
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
@@ -175,7 +196,8 @@ class NotificationWatcher : NotificationListenerService() {
             if (isEnabled(context)) runCatching { requestRebind(ComponentName(context, NotificationWatcher::class.java)) }
         }
 
-        private val GROUP_TITLE = Regex("\\(\\d+ (mensagens|messages)\\)|: ~|\\s@\\s")
+        // "(2 mensagens)" aparece também em conversas individuais 1-a-1 no WhatsApp: não classificar como grupo.
+        private val GROUP_TITLE = Regex(": ~|\\s@\\s")
 
         private val EMAIL_APPS = setOf("com.google.android.gm", "com.microsoft.office.outlook")
 
@@ -201,8 +223,11 @@ class NotificationWatcher : NotificationListenerService() {
 
         fun isEnabled(context: Context): Boolean {
             val flat = AndroidSettings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
-            val me = ComponentName(context, NotificationWatcher::class.java).flattenToString()
-            return flat.split(':').any { it == me }
+            val me = ComponentName(context, NotificationWatcher::class.java)
+            return flat.split(':').any { entry ->
+                val trimmed = entry.trim()
+                trimmed == me.flattenToString() || ComponentName.unflattenFromString(trimmed) == me
+            }
         }
 
         fun notifyParcel(context: Context, code: String, origin: String) {

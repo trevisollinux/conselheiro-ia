@@ -74,10 +74,11 @@ object ChatStore {
     fun contextHistory(context: Context, max: Int = 20): List<ChatMessage> {
         val list = all(context)
         val out = ArrayDeque<ChatMessage>()
+        var prevTime = System.currentTimeMillis()
         for (m in list.asReversed()) {
-            val next = out.firstOrNull()
-            if (next != null && next.time - m.time > 2 * 3600_000L) break
+            if (prevTime - m.time > 2 * 3600_000L) break
             out.addFirst(m)
+            prevTime = m.time
             if (out.size >= max) break
         }
         return out.toList()

@@ -44,10 +44,13 @@ object CalendarSource {
             CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
         )
         val items = mutableListOf<AgendaItem>()
+        val selection = "${CalendarContract.Instances.VISIBLE} = 1" +
+            " AND (${CalendarContract.Instances.STATUS} IS NULL OR ${CalendarContract.Instances.STATUS} != ${CalendarContract.Events.STATUS_CANCELED})" +
+            " AND (${CalendarContract.Instances.SELF_ATTENDEE_STATUS} IS NULL OR ${CalendarContract.Instances.SELF_ATTENDEE_STATUS} != ${CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED})"
         context.contentResolver.query(
             uri,
             projection,
-            "${CalendarContract.Instances.VISIBLE} = 1",
+            selection,
             null,
             "${CalendarContract.Instances.BEGIN} ASC",
         )?.use { c ->
@@ -71,11 +74,16 @@ object CalendarSource {
                     val startDate = Instant.ofEpochMilli(evBegin).atZone(ZoneOffset.UTC).toLocalDate()
                     val endDate = Instant.ofEpochMilli(evEnd).atZone(ZoneOffset.UTC).toLocalDate()
                     if (!endDate.isAfter(today) || startDate.isAfter(today.plusDays(days.toLong()))) continue
+                    // Evento de vários dias que começou antes de hoje continua aparecendo em Hoje/Semana/Mês.
+                    val effectiveStart = if (startDate.isBefore(today)) today else startDate
+                    val multiDayEnd = if (endDate.isAfter(effectiveStart.plusDays(1))) {
+                        endDate.atStartOfDay(zone).toInstant().toEpochMilli()
+                    } else null
                     items += AgendaItem(
                         title = title,
                         source = Source.CALENDAR,
-                        startMillis = startDate.atStartOfDay(zone).toInstant().toEpochMilli(),
-                        endMillis = null,
+                        startMillis = effectiveStart.atStartOfDay(zone).toInstant().toEpochMilli(),
+                        endMillis = multiDayEnd,
                         dateOnly = true,
                         overdue = false,
                         color = color,

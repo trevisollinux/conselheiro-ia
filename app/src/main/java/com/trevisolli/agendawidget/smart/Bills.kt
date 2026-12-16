@@ -1,7 +1,7 @@
 package com.trevisolli.agendawidget.smart
 
 import android.content.Context
-import android.util.AtomicFile
+import com.trevisolli.agendawidget.data.AtomicJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -34,8 +34,8 @@ object Bills {
         val note: String? = null,
     )
 
-    /** Preserva espaços do beneficiário que fazem parte do código copia e cola. */
-    private val PIX = Regex("000201[^\\r\\n]{40,600}?6304[0-9A-Fa-f]{4}")
+    /** Preserva espaços do beneficiário e tolera quebra de linha em e-mails/OCR (validado por CRC16 em parsePixEmv). */
+    private val PIX = Regex("000201[\\s\\S]{40,650}?6304[0-9A-Fa-f]{4}")
     private val VALUE = Regex("R\\$\\s*(\\d+(?:\\.\\d{3})*(?:,\\d{2})?)(?![\\d,])")
     private val DUE = Regex("(venc\\w*|pagar at[eé]|pag[aá]vel at[eé]|vence em)\\D{0,20}(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?", RegexOption.IGNORE_CASE)
     private val RELATIVE_DUE = Regex("(?:vence|vencimento|pagar at[eé]|at[eé])\\s+(?:em\\s+)?(hoje|amanh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo)", RegexOption.IGNORE_CASE)
@@ -70,8 +70,8 @@ object Bills {
         allowTextRequest: Boolean = true,
     ): List<Bill> {
         val cleaned = BillDetails.cleanSpaces(text)
-        // Vendas feitas pelo usuário, repasses, estornos e valores a receber nunca viram conta a pagar.
-        if (BillDetails.isIncomingSaleOrCredit(cleaned)) return emptyList()
+        // Vendas feitas pelo usuário, repasses e Pix recebido nunca viram conta a pagar.
+        if (BillDetails.isSellerOrIncomingOnly(cleaned)) return emptyList()
 
         // O histórico citado numa resposta ("Certo, já paguei.\n> Pagar...") não é cobrança nova.
         val freshText = cleaned.lineSequence()
@@ -96,8 +96,16 @@ object Bills {
         val textDue = DUE.find(codeSearchText)?.let { m ->
             val d = m.groupValues[2].toInt()
             val mo = m.groupValues[3].toInt()
-            val y = m.groupValues[4].takeIf { it.isNotBlank() }?.toInt()?.let { if (it < 100) 2000 + it else it } ?: today.year
-            runCatching { LocalDate.of(y, mo, d) }.getOrNull()
+            val explicitYear = m.groupValues[4].takeIf { it.isNotBlank() }?.toInt()?.let { if (it < 100) 2000 + it else it }
+            if (explicitYear != null) {
+                runCatching { LocalDate.of(explicitYear, mo, d) }.getOrNull()
+            } else {
+                // "Vencimento 05/01" recebido em dezembro vira janeiro do ano seguinte.
+                runCatching {
+                    val candidate = LocalDate.of(today.year, mo, d)
+                    if (candidate.isBefore(today.minusDays(60))) candidate.plusYears(1) else candidate
+                }.getOrNull()
+            }
         } ?: RELATIVE_DUE.find(codeSearchText)?.let { RuleParser.parse(it.groupValues[1], today).date }
 
         val title = TITLE.find(freshText)?.value?.substringBefore("R$")?.trim()?.takeUnless {
@@ -117,14 +125,15 @@ object Bills {
 
         // Caso especial "BolePix" (boleto híbrido com QR Code Pix + linha digitável na mesma cobrança):
         // une os dois num único card rico, com botão de Pix em destaque + botão de copiar boleto!
+        // Prioriza valor/vencimento codificados no EMV/FEBRABAN (evita pegar "Multa R$ 2,00" do texto).
         if (boletos.size == 1 && pixList.size == 1) {
             val bol = boletos.single()
             val pix = pixList.single()
             return listOf(
                 Bill(
                     payee = payee,
-                    value = textValue ?: pix.value ?: bol.value,
-                    due = textDue ?: bol.due,
+                    value = pix.value ?: bol.value ?: textValue,
+                    due = bol.due ?: textDue,
                     code = bol.code,
                     kind = "boleto",
                     title = title,
@@ -139,7 +148,7 @@ object Bills {
         val coded = pixList.map { pix ->
             Bill(
                 payee = payee,
-                value = textValue ?: pix.value,
+                value = pix.value ?: textValue,
                 due = textDue,
                 code = pix.payload,
                 kind = "pix",
@@ -150,8 +159,8 @@ object Bills {
         } + boletos.map { bol ->
             Bill(
                 payee = payee,
-                value = textValue ?: bol.value,
-                due = textDue ?: bol.due,
+                value = bol.value ?: textValue,
+                due = bol.due ?: textDue,
                 code = bol.code,
                 kind = "boleto",
                 title = title,
@@ -161,6 +170,9 @@ object Bills {
             )
         }
         if (coded.isNotEmpty()) return coded.distinctBy { it.code }
+
+        // Sem código de boleto/Pix validado, estornos/reembolsos/cashback não viram conta a pagar.
+        if (BillDetails.isIncomingSaleOrCredit(cleaned)) return emptyList()
 
         if (!allowTextRequest || !PAYMENT_REQUEST.containsMatchIn(freshText)) return emptyList()
         val key = KEY.find(freshText)?.groupValues?.get(1)?.takeIf {
@@ -182,33 +194,31 @@ object Bills {
         )
     }
 
-    private fun file(context: Context) = AtomicFile(File(context.filesDir, "bills.json"))
+    private fun file(context: Context) = File(context.filesDir, "bills.json")
 
     private fun stored(context: Context): List<Bill> {
-        val file = file(context)
-        val raw = try {
-            String(file.readFully(), Charsets.UTF_8)
-        } catch (_: java.io.FileNotFoundException) {
-            return emptyList()
-        }
-        val entries = JSONArray(raw)
-        return List(entries.length()) { entries.getJSONObject(it) }.map {
-            Bill(
-                id = it.getString("id"),
-                payee = it.getString("payee"),
-                value = it.optString("value").ifBlank { null },
-                due = it.optString("due").ifBlank { null }?.let(LocalDate::parse),
-                code = it.optString("code"),
-                kind = it.optString("kind"),
-                addedAt = it.optLong("addedAt"),
-                title = it.optString("title").ifBlank { null },
-                sourceId = it.optString("sourceId").ifBlank { null },
-                paid = it.optBoolean("paid"),
-                pixCode = it.optString("pixCode"),
-                beneficiary = it.optString("beneficiary").ifBlank { null },
-                institution = it.optString("institution").ifBlank { null },
-                note = it.optString("note").ifBlank { null },
-            )
+        val raw = AtomicJson.readText(file(context)) ?: return emptyList()
+        val entries = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return (0 until entries.length()).mapNotNull { idx ->
+            runCatching {
+                val it = entries.getJSONObject(idx)
+                Bill(
+                    id = it.getString("id"),
+                    payee = it.getString("payee"),
+                    value = it.optString("value").ifBlank { null },
+                    due = it.optString("due").ifBlank { null }?.let { d -> runCatching { LocalDate.parse(d) }.getOrNull() },
+                    code = it.optString("code"),
+                    kind = it.optString("kind"),
+                    addedAt = it.optLong("addedAt"),
+                    title = it.optString("title").ifBlank { null },
+                    sourceId = it.optString("sourceId").ifBlank { null },
+                    paid = it.optBoolean("paid"),
+                    pixCode = it.optString("pixCode"),
+                    beneficiary = it.optString("beneficiary").ifBlank { null },
+                    institution = it.optString("institution").ifBlank { null },
+                    note = it.optString("note").ifBlank { null },
+                )
+            }.getOrNull()
         }
     }
 
@@ -341,8 +351,11 @@ object Bills {
     }
 
     private fun save(context: Context, list: List<Bill>) {
+        // Mantém contas pagas por 90 dias para evitar reabrir o mesmo boleto sem crescer o arquivo indefinidamente.
+        val paidCutoff = System.currentTimeMillis() - 90L * 86_400_000L
+        val pruned = list.filter { !it.paid || it.addedAt >= paidCutoff }
         val data = JSONArray().apply {
-            list.forEach {
+            pruned.forEach {
                 put(
                     JSONObject()
                         .put("id", it.id)
@@ -362,14 +375,6 @@ object Bills {
                 )
             }
         }.toString()
-        val target = file(context)
-        val stream = target.startWrite()
-        try {
-            stream.write(data.toByteArray())
-            target.finishWrite(stream)
-        } catch (e: Exception) {
-            target.failWrite(stream)
-            throw e
-        }
+        AtomicJson.writeText(file(context), data)
     }
 }

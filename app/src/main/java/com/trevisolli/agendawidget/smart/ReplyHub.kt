@@ -15,23 +15,44 @@ object ReplyHub {
 
     private val map = java.util.concurrent.ConcurrentHashMap<String, Entry>()
     private const val TTL = 12 * 3600_000L
+    private const val MAX_ENTRIES = 50
 
     fun key(sender: String) = Places.norm(sender).substringBefore(" (").trim()
 
     fun remember(sender: String, n: Notification) {
         val action = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return
-        if (sender.isBlank()) return
-        map[key(sender)] = Entry(action, System.currentTimeMillis())
+        val k = key(sender)
+        if (k.length < 2) return
+        val now = System.currentTimeMillis()
+        map.entries.removeIf { now - it.value.time > TTL }
+        if (map.size >= MAX_ENTRIES && !map.containsKey(k)) {
+            map.entries.minByOrNull { it.value.time }?.let { map.remove(it.key) }
+        }
+        map[k] = Entry(action, now)
     }
 
-    /** Conversa que dá para responder pelo nome (exato ou parcial). */
+    fun remove(sender: String) {
+        val k = key(sender)
+        if (k.length >= 2) map.remove(k)
+    }
+
+    /** Conversa que dá para responder pelo nome (exato ou palavra inteira sem ambiguidade). */
     fun has(name: String): Boolean = find(name) != null
 
     private fun find(name: String): Entry? {
         val q = key(name)
+        if (q.length < 2) return null
         val now = System.currentTimeMillis()
         map.entries.removeIf { now - it.value.time > TTL }
-        return map[q] ?: map.entries.firstOrNull { it.key.contains(q) || q.contains(it.key) }?.value
+        map[q]?.let { return it }
+        // Evita enviar resposta silenciosamente para a pessoa errada em nomes parciais ou ambíguos ("ana" -> "mariana").
+        val qTokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
+        if (qTokens.isEmpty()) return null
+        val matches = map.entries.filter { (k, _) ->
+            val kTokens = k.split(Regex("\\s+")).filter { it.length >= 2 }
+            qTokens.all { it in kTokens } || (kTokens.isNotEmpty() && kTokens.all { it in qTokens })
+        }
+        return if (matches.size == 1) matches.single().value else null
     }
 
     /** Envia a resposta pela própria notificação. Devolve false se não tem como (aí use o plano B). */

@@ -282,13 +282,23 @@ class MainActivity : ComponentActivity() {
         var canWriteCalendar by remember { mutableStateOf(CalendarWriter.canWrite(this)) }
         var backupMessage by remember { mutableStateOf<String?>(null) }
 
+        var refreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
         fun refresh() {
+            refreshJob?.cancel()
             busy = true
-            scope.launch {
-                val s = AgendaRepository.refresh(this@MainActivity)
-                AgendaWidget.push(this@MainActivity, s)
-                snapshot = s
-                busy = false
+            refreshJob = scope.launch {
+                try {
+                    val s = AgendaRepository.refresh(this@MainActivity)
+                    AgendaWidget.push(this@MainActivity, s)
+                    snapshot = s
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.trevisolli.agendawidget.smart.FailLog.add(this@MainActivity, "Atualização", e)
+                } finally {
+                    busy = false
+                }
             }
         }
 
@@ -301,8 +311,13 @@ class MainActivity : ComponentActivity() {
             aiLight = settings.aiLightModel
             aiThinking = settings.aiThinking
             detect = settings.detectNotifications
+            groups = settings.notifGroups
+            speakWidgetReplies = settings.speakWidgetReplies
             notionToken = settings.notionToken
             userName = settings.userName
+            cityInput = settings.city
+            aiVersion++
+            com.trevisolli.agendawidget.smart.MailWorker.schedule(this@MainActivity)
         }
 
         val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -390,13 +405,24 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(resumeCount) { briefings = Briefing.history(this@MainActivity) }
 
         fun briefNow(slot: Briefing.Slot) {
+            if (briefBusy) return
             briefBusy = true
             scope.launch {
-                val text = Briefing.build(this@MainActivity, slot)
-                Briefing.save(this@MainActivity, Briefing.Entry(System.currentTimeMillis(), slot, text))
-                if (settings.briefNotify) Briefing.notify(this@MainActivity, slot, text)
-                briefings = Briefing.history(this@MainActivity)
-                briefBusy = false
+                try {
+                    val text = Briefing.build(this@MainActivity, slot)
+                    withContext(Dispatchers.IO) {
+                        Briefing.save(this@MainActivity, Briefing.Entry(System.currentTimeMillis(), slot, text))
+                    }
+                    if (settings.briefNotify) Briefing.notify(this@MainActivity, slot, text)
+                    briefings = withContext(Dispatchers.IO) { Briefing.history(this@MainActivity) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.trevisolli.agendawidget.smart.FailLog.add(this@MainActivity, "Briefing", e)
+                    snackbar.showSnackbar("Não consegui gerar o resumo: ${e.message?.take(80)}")
+                } finally {
+                    briefBusy = false
+                }
             }
         }
 

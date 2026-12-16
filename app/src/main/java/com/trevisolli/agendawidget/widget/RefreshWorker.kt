@@ -11,28 +11,34 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.trevisolli.agendawidget.data.AgendaRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         // Garante que o leitor de notificações e o IMAP continuem vivos mesmo se o sistema os derrubou.
         com.trevisolli.agendawidget.smart.NotificationWatcher.rebind(applicationContext)
         com.trevisolli.agendawidget.smart.MailWorker.runNow(applicationContext)
-        val snapshot = AgendaRepository.refresh(applicationContext)
-        AgendaWidget.push(applicationContext, snapshot)
-        // O gatilho de mudança na agenda dispara uma vez só; rearma a cada execução.
-        watchCalendar(applicationContext)
+        runCatching {
+            val snapshot = AgendaRepository.refresh(applicationContext)
+            AgendaWidget.push(applicationContext, snapshot)
+        }.onFailure {
+            com.trevisolli.agendawidget.smart.FailLog.add(applicationContext, "Atualização do widget", it)
+        }
+        // APPEND_OR_REPLACE: com KEEP, rearmar enquanto "agenda-calendar-change" ainda está RUNNING descartava o gatilho!
+        watchCalendar(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
         // Aniversários do dia (uma vez, a partir das 8h).
         runCatching { com.trevisolli.agendawidget.smart.Birthdays.notifyToday(applicationContext) }
             .onFailure { com.trevisolli.agendawidget.smart.FailLog.add(applicationContext, "Aniversários", it) }
         runCatching { com.trevisolli.agendawidget.smart.Weekly.maybeNotify(applicationContext) }
             .onFailure { com.trevisolli.agendawidget.smart.FailLog.add(applicationContext, "Revisão da semana", it) }
-        // Áudio esperando a IA: garante uma nova tentativa a cada atualização.
+        // Áudio esperando a IA: garante uma nova tentativa a cada atualização (sem cancelar worker já rodando).
         if (com.trevisolli.agendawidget.smart.VoiceQueue.pending(applicationContext).isNotEmpty()) {
             com.trevisolli.agendawidget.smart.VoiceQueue.schedule(applicationContext)
         }
-        return Result.success()
+        Result.success()
     }
 
     companion object {
@@ -40,7 +46,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             val request = PeriodicWorkRequestBuilder<RefreshWorker>(30, TimeUnit.MINUTES).build()
             WorkManager.getInstance(context)
                 .enqueueUniquePeriodicWork("agenda-periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
-            watchCalendar(context)
+            watchCalendar(context, ExistingWorkPolicy.KEEP)
             com.trevisolli.agendawidget.smart.MailWorker.schedule(context)
         }
 
@@ -52,7 +58,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             )
         }
 
-        private fun watchCalendar(context: Context) {
+        private fun watchCalendar(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
             val constraints = Constraints.Builder()
                 .addContentUriTrigger(CalendarContract.Events.CONTENT_URI, true)
                 .setTriggerContentUpdateDelay(5, TimeUnit.SECONDS)
@@ -60,7 +66,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "agenda-calendar-change",
-                ExistingWorkPolicy.KEEP,
+                policy,
                 OneTimeWorkRequestBuilder<RefreshWorker>().setConstraints(constraints).build(),
             )
         }

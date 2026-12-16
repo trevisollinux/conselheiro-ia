@@ -31,20 +31,28 @@ object Editor {
         val o = JSONObject(before)
         if (o.optString("kind") == "task") {
             val token = Settings(context).todoistToken
+            check(token.isNotBlank()) { "Todoist não conectado" }
             val body = JSONObject().put("content", o.optString("title"))
             val due = o.optJSONObject("due")
+            val zone = ZoneId.systemDefault()
+            val parsed = due?.let { TodoistSource.parseDue(it, zone) }
             when {
                 due == null -> body.put("due_string", "no date")
-                due.optString("datetime").isNotBlank() && !due.isNull("datetime") ->
-                    body.put("due_datetime", TodoistSource.parseDue(due, ZoneId.systemDefault())?.let { Instant.ofEpochMilli(it.first).toString() })
-                else -> body.put("due_date", due.optString("date").take(10))
+                due.optBoolean("is_recurring") && !due.isNull("string") && due.optString("string").isNotBlank() ->
+                    body.put("due_string", due.optString("string")).put("due_lang", due.optString("lang", "en"))
+                parsed != null && !parsed.second ->
+                    body.put("due_datetime", Instant.ofEpochMilli(parsed.first).toString())
+                parsed != null ->
+                    body.put("due_date", Instant.ofEpochMilli(parsed.first).atZone(zone).toLocalDate().toString())
             }
             Http.postJson(taskUrl(o.getString("id")), mapOf("Authorization" to "Bearer $token"), body)
         } else {
+            check(CalendarWriter.canWrite(context)) { "sem permissão para editar a agenda" }
             val values = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, o.optString("title"))
                 put(CalendarContract.Events.DTSTART, o.getLong("start"))
                 put(CalendarContract.Events.DTEND, o.getLong("end"))
+                putNull(CalendarContract.Events.DURATION)
                 put(CalendarContract.Events.ALL_DAY, o.optInt("allDay"))
                 put(CalendarContract.Events.EVENT_TIMEZONE, o.optString("tz", "UTC"))
             }
@@ -85,6 +93,7 @@ object Editor {
             )
             values.put(CalendarContract.Events.DTSTART, times.start)
             values.put(CalendarContract.Events.DTEND, times.end)
+            values.putNull(CalendarContract.Events.DURATION)
             values.put(CalendarContract.Events.ALL_DAY, if (times.allDay) 1 else 0)
             values.put(CalendarContract.Events.EVENT_TIMEZONE, if (times.allDay) "UTC" else ZoneId.systemDefault().id)
         }
@@ -115,7 +124,7 @@ object Editor {
         } else {
             Instant.ofEpochMilli(start).atZone(zone)
         }
-        val minutes = change.minutes?.toLong() ?: if (allDay) 60L else maxOf(5L, (end - start) / 60_000)
+        val minutes = change.minutes?.coerceIn(5, 1440)?.toLong() ?: if (allDay) 60L else maxOf(5L, (end - start) / 60_000)
         val newStart = ZonedDateTime.of(change.date ?: old.toLocalDate(), change.time ?: old.toLocalTime(), zone)
         return Times(newStart.toInstant().toEpochMilli(), newStart.plusMinutes(minutes).toInstant().toEpochMilli(), false)
     }

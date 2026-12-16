@@ -44,17 +44,26 @@ object Secrets {
 
     private fun decrypt(stored: String): String {
         val raw = Base64.decode(stored, Base64.NO_WRAP)
+        require(raw.size > 12) { "segredo truncado" }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, 12))
-        return String(c.doFinal(raw, 12, raw.size - 12))
+        return String(c.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8)
     }
 
     @Synchronized
     fun get(prefs: SharedPreferences, name: String): String {
         cache[name]?.let { return it }
         prefs.getString(PREFIX + name, null)?.let { enc ->
-            // Só guarda em memória o que decifrou (falha do Keystore tenta de novo na próxima leitura).
-            return runCatching { decrypt(enc) }.onSuccess { cache[name] = it }.getOrDefault("")
+            return try {
+                decrypt(enc).also { cache[name] = it }
+            } catch (_: javax.crypto.AEADBadTagException) {
+                // Chave do Keystore mudou (ex.: restauração de backup): limpa entrada irrecuperável para não travar a UI em loop.
+                prefs.edit().remove(PREFIX + name).apply()
+                cache[name] = ""
+                ""
+            } catch (_: Exception) {
+                ""
+            }
         }
         // Migração: valor antigo em texto puro → cifrado.
         val plain = prefs.getString(name, null) ?: return ""
@@ -64,9 +73,23 @@ object Secrets {
 
     @Synchronized
     fun put(prefs: SharedPreferences, name: String, value: String) {
+        val encrypted = if (value.isEmpty()) {
+            null
+        } else {
+            try {
+                encrypt(value)
+            } catch (_: Exception) {
+                // Em caso de chave invalidada no Keystore, tenta regenerar uma vez antes de falhar.
+                runCatching {
+                    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                    ks.deleteEntry(ALIAS)
+                    encrypt(value)
+                }.getOrNull() ?: return
+            }
+        }
         cache[name] = value
         val e = prefs.edit().remove(name)
-        if (value.isEmpty()) e.remove(PREFIX + name) else e.putString(PREFIX + name, encrypt(value))
+        if (encrypted == null) e.remove(PREFIX + name) else e.putString(PREFIX + name, encrypted)
         e.apply()
     }
 }

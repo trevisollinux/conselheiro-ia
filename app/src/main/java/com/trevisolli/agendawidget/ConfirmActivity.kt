@@ -118,17 +118,33 @@ class ConfirmActivity : ComponentActivity() {
             mime == "application/pdf" || streamUri.toString().lowercase().endsWith(".pdf")
         }
 
-        // Áudio (gravação de ligação, áudio do WhatsApp…): resume como uma conversa gravada.
+        // Áudio (gravação de ligação, áudio do WhatsApp…): lê antes de fechar a tela (permissão do URI acaba com a activity).
         if (isSend && stored == null && mime.startsWith("audio/")) {
             val app = applicationContext
             if (streamUri == null) {
                 Toast.makeText(this, "Não recebi o áudio", Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(this, "Ouvindo a gravação… aviso quando o resumo ficar pronto", Toast.LENGTH_LONG).show()
+                finish()
+                return
+            }
+            Toast.makeText(this, "Ouvindo a gravação… aviso quando o resumo ficar pronto", Toast.LENGTH_LONG).show()
+            lifecycleScope.launch {
+                val prepared = try {
+                    withContext(Dispatchers.IO) {
+                        com.trevisolli.agendawidget.smart.AudioImport.prepare(app, streamUri, mime)
+                    }
+                } catch (e: Exception) {
+                    com.trevisolli.agendawidget.smart.FailLog.add(app, "Áudio compartilhado", e)
+                    com.trevisolli.agendawidget.smart.Notify.post(
+                        app, "meeting_done", "Resumos de conversas", 94,
+                        "⚠️ Não consegui ouvir o áudio", e.message ?: "erro", emptyList(),
+                    )
+                    finish()
+                    return@launch
+                }
+                finish()
                 com.trevisolli.agendawidget.smart.Background.scope.launch {
                     val (title, text, actions) = try {
-                        val (bytes, type) = com.trevisolli.agendawidget.smart.AudioImport.prepare(app, streamUri, mime)
-                        val answer = com.trevisolli.agendawidget.smart.Assistant.handleMeeting(app, bytes, type)
+                        val answer = com.trevisolli.agendawidget.smart.Assistant.handleMeeting(app, prepared.first, prepared.second)
                         Triple("📝 Resumo do áudio", answer.text, answer.actions)
                     } catch (e: Exception) {
                         com.trevisolli.agendawidget.smart.FailLog.add(app, "Áudio compartilhado", e)
@@ -137,7 +153,6 @@ class ConfirmActivity : ComponentActivity() {
                     com.trevisolli.agendawidget.smart.Notify.post(app, "meeting_done", "Resumos de conversas", 94, title, text, actions)
                 }
             }
-            finish()
             return
         }
 
@@ -150,7 +165,7 @@ class ConfirmActivity : ComponentActivity() {
             // Lê o arquivo antes de fechar a tela: o acesso ao arquivo compartilhado acaba com a activity.
             lifecycleScope.launch {
                 val content = try {
-                    withContext(Dispatchers.IO) { readDocumentBounded(doc) }
+                    withContext(Dispatchers.IO) { readDocumentBounded(app, doc, mime) }
                 } catch (e: Exception) {
                     com.trevisolli.agendawidget.smart.FailLog.add(app, "Documento compartilhado", e)
                     com.trevisolli.agendawidget.smart.Notify.post(
@@ -202,28 +217,28 @@ class ConfirmActivity : ComponentActivity() {
         }
     }
 
-    /** Impede que outro app mande file:// apontando para a pasta privada do Consigliere. */
+    /** Só aceita content:// de provedores externos (bloqueia file:// e o próprio FileProvider privado do Consigliere). */
     private fun isSafeExternalUri(uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
-        if (scheme == "content") return true
-        if (scheme == "file") {
-            val path = uri.path ?: return false
-            val target = runCatching { File(path).canonicalPath }.getOrNull() ?: return false
-            val privateDir = runCatching { File(applicationInfo.dataDir).canonicalPath }.getOrNull() ?: return false
-            return !target.startsWith(privateDir)
+        if (scheme != "content") return false
+        val authority = uri.authority?.lowercase().orEmpty()
+        if (authority.isBlank() || authority == packageName.lowercase() || authority.startsWith(packageName.lowercase() + ".")) {
+            return false
         }
-        return false
+        return true
     }
 
     /** Lê até 400 mil caracteres de um arquivo ou do primeiro .txt dentro de um .zip, sem carregar gigabytes na memória. */
-    private fun readDocumentBounded(uri: Uri): String {
-        val type = contentResolver.getType(uri).orEmpty()
-        contentResolver.openInputStream(uri)?.use { input ->
-            if (type.contains("zip") || uri.toString().endsWith(".zip")) {
+    private fun readDocumentBounded(app: android.content.Context, uri: Uri, mimeHint: String): String {
+        val type = app.contentResolver.getType(uri).orEmpty().ifBlank { mimeHint }.lowercase()
+        val isZip = type.contains("zip") || uri.toString().lowercase().endsWith(".zip")
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            if (isZip) {
                 java.util.zip.ZipInputStream(input.buffered()).use { zip ->
-                    while (true) {
+                    var entries = 0
+                    while (entries++ < 64) {
                         val e = zip.nextEntry ?: break
-                        if (!e.isDirectory && e.name.endsWith(".txt")) {
+                        if (!e.isDirectory && e.name.lowercase().endsWith(".txt")) {
                             return readCharsBounded(zip.bufferedReader(), 400_000)
                         }
                     }
@@ -376,12 +391,15 @@ class ConfirmActivity : ComponentActivity() {
                     busy = false
                 }
             } else if (image != null) {
+                busy = true
                 status = "Lendo o print e procurando QR Code Pix / boleto…"
+                var loadedBitmap: android.graphics.Bitmap? = null
                 try {
                     val (bitmap, extracted) = withContext(Dispatchers.IO) {
                         val bmp = ImageReader.loadBitmap(this@ConfirmActivity, image)
                         bmp to PdfBillReader.extractFromBitmap(bmp)
                     }
+                    loadedBitmap = bitmap
                     val combined = extracted.combinedForScan()
                     val ocr = extracted.text
                     sourceText = ocr.ifBlank { if (extracted.pixPayloads.isNotEmpty()) "(QR Code Pix lido na imagem)" else "(sem texto legível no print)" }
@@ -396,9 +414,6 @@ class ConfirmActivity : ComponentActivity() {
                         applyBill(foundBill)
                         autoCopyBillCode(foundBill)
                         RefreshWorker.runNow(this@ConfirmActivity)
-                    }
-                    if (foundBill != null) {
-                        bitmap.recycle()
                         status = if (Bills.isHybridBolePix(foundBill)) {
                             "✅ Boleto + QR Code Pix detectados! Pix já copiado."
                         } else {
@@ -406,7 +421,7 @@ class ConfirmActivity : ComponentActivity() {
                         }
                     } else if (settings.aiReady) {
                         status = "Analisando o print com ${settings.aiProvider.label}…"
-                        val jpeg = withContext(Dispatchers.IO) { ImageReader.toJpeg(bitmap).also { bitmap.recycle() } }
+                        val jpeg = withContext(Dispatchers.IO) { ImageReader.toJpeg(bitmap) }
                         val ai = withContext(Dispatchers.IO) { Brain.aiImage(this@ConfirmActivity, jpeg, ocr, origin) }
                         if (ai != null) {
                             apply(ai)
@@ -415,7 +430,6 @@ class ConfirmActivity : ComponentActivity() {
                             status = "A IA não achou compromisso no print. Preencha à mão se quiser."
                         }
                     } else {
-                        bitmap.recycle()
                         if (ocr.isNotBlank()) {
                             apply(Brain.rules(ocr, origin))
                             status = "Lido no modo automático. Confira antes de salvar."
@@ -425,6 +439,9 @@ class ConfirmActivity : ComponentActivity() {
                     }
                 } catch (e: Exception) {
                     status = "Erro ao ler o print: ${e.message?.take(100)}"
+                } finally {
+                    loadedBitmap?.let { if (!it.isRecycled) it.recycle() }
+                    busy = false
                 }
             } else if (stored == null && settings.aiReady && billScanDone.await().let { detectedBill == null }) {
                 status = "Analisando com ${settings.aiProvider.label}…"
@@ -474,8 +491,12 @@ class ConfirmActivity : ComponentActivity() {
                     .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, d.atStartOfDay(zone).toInstant().toEpochMilli())
                     .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
             }
-            startActivity(intent)
-            done("Confirme no app de agenda")
+            val launched = runCatching { startActivity(intent); true }.getOrDefault(false)
+            if (launched) {
+                done("Confirme no app de agenda")
+            } else {
+                status = "Nenhum aplicativo de agenda encontrado neste aparelho."
+            }
         }
 
         fun addToTodoist() {

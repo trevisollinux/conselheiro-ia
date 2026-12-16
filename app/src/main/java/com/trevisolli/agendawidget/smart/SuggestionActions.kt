@@ -22,17 +22,20 @@ object SuggestionActions {
     const val ACTION_DISMISS = "com.trevisolli.agendawidget.SUGGESTION_DISMISS"
     const val EXTRA_ID = "id"
 
-    /** Evento vai para a agenda (com hora) ; tarefa vai para o Todoist, se conectado. Devolve a mensagem para mostrar. */
-    fun accept(context: Context, s: Suggestion): String {
+    data class Outcome(val ok: Boolean, val message: String)
+
+    /** Evento vai para a agenda (com hora); tarefa vai para o Todoist, se conectado. */
+    fun accept(context: Context, s: Suggestion): Outcome {
         val settings = Settings(context)
         val asTask = s.kind == Kind.TASK && settings.todoistToken.isNotBlank()
         return if (asTask) {
-            TodoistSource.create(settings.todoistToken, s.title, s.date, s.time, s.text)
-            "✅ Tarefa criada: ${s.title}"
+            val id = TodoistSource.create(settings.todoistToken, s.title, s.date, s.time, s.text)
+            if (id != null) Outcome(true, "✅ Tarefa criada: ${s.title}")
+            else Outcome(false, "Não consegui criar a tarefa no Todoist")
         } else {
             val id = CalendarWriter.insert(context, s.title, s.date ?: LocalDate.now(), s.time, s.durationMin, s.text)
-                ?: return "Libere \"Criar eventos\" nas Configurações para criar pela notificação"
-            if (id > 0) "📅 Na agenda: ${s.title}" else "Não deu para criar"
+                ?: return Outcome(false, "Libere \"Criar eventos\" nas Configurações para criar pela notificação")
+            if (id > 0) Outcome(true, "📅 Na agenda: ${s.title}") else Outcome(false, "Não deu para criar")
         }
     }
 }
@@ -48,14 +51,18 @@ class SuggestionReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 val s = SuggestionStore.get(app, id) ?: return@launch
-                val msg = if (intent.action == SuggestionActions.ACTION_CREATE) {
-                    runCatching { SuggestionActions.accept(app, s) }.getOrElse { "Erro: ${it.message?.take(60)}" }
+                val outcome = if (intent.action == SuggestionActions.ACTION_CREATE) {
+                    runCatching { SuggestionActions.accept(app, s) }
+                        .getOrElse { SuggestionActions.Outcome(false, "Erro: ${it.message?.take(60)}") }
                 } else {
-                    "Sugestão ignorada"
+                    SuggestionActions.Outcome(true, "Sugestão ignorada")
                 }
-                SuggestionStore.remove(app, id)
-                RefreshWorker.runNow(app)
-                withContext(Dispatchers.Main) { Toast.makeText(app, msg, Toast.LENGTH_SHORT).show() }
+                // Só apaga a sugestão quando realmente foi criada ou ignorada (nunca perde por falha de rede/permissão).
+                if (outcome.ok) {
+                    SuggestionStore.remove(app, id)
+                    RefreshWorker.runNow(app)
+                }
+                withContext(Dispatchers.Main) { Toast.makeText(app, outcome.message, Toast.LENGTH_SHORT).show() }
             } finally {
                 pending.finish()
             }

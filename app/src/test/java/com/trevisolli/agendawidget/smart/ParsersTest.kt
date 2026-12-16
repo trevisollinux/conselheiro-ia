@@ -333,3 +333,156 @@ class ConfiabilidadeFase1Test {
         }
     }
 }
+
+/** Fase 2: insights práticos de clima, janelas livres (Slots) e contexto rico no resumo. */
+class InsightsPhase2Test {
+    private val zone = java.time.ZoneId.of("America/Sao_Paulo")
+
+    private fun event(
+        title: String,
+        start: java.time.LocalDateTime,
+        end: java.time.LocalDateTime,
+    ) = com.trevisolli.agendawidget.data.AgendaItem(
+        title = title,
+        source = com.trevisolli.agendawidget.data.Source.CALENDAR,
+        startMillis = start.atZone(zone).toInstant().toEpochMilli(),
+        endMillis = end.atZone(zone).toInstant().toEpochMilli(),
+        dateOnly = false,
+        overdue = false,
+        color = 0,
+        openUri = null,
+    )
+
+    @Test fun climaDetectaJanelaSecaEQuedaDeTemperatura() {
+        val day = LocalDate.of(2026, 12, 16)
+        val now = java.time.LocalDateTime.of(day, LocalTime.of(11, 0))
+        val hours = listOf(
+            com.trevisolli.agendawidget.data.WeatherSource.Hour(now, 10, 2, 26.0),
+            com.trevisolli.agendawidget.data.WeatherSource.Hour(now.plusHours(1), 15, 2, 27.0),
+            com.trevisolli.agendawidget.data.WeatherSource.Hour(now.plusHours(2), 20, 2, 28.0),
+            com.trevisolli.agendawidget.data.WeatherSource.Hour(now.plusHours(4), 75, 61, 24.0),
+            com.trevisolli.agendawidget.data.WeatherSource.Hour(now.plusHours(8), 30, 3, 18.0),
+        )
+        val w = com.trevisolli.agendawidget.data.WeatherSource.Weather(
+            code = 2,
+            temp = 26.0,
+            isDay = true,
+            hours = hours,
+            fetchedAt = System.currentTimeMillis(),
+            sunset = "18:45",
+        )
+        val insights = com.trevisolli.agendawidget.data.WeatherSource.insights(w, emptyList(), now, zone)
+        assertTrue(insights.any { it.contains("Janela seca até 15h") })
+        assertTrue(insights.any { it.contains("Esfria mais tarde") && it.contains("casaco") })
+        assertTrue(com.trevisolli.agendawidget.data.WeatherSource.forecastLine(w, now).contains("pôr do sol 18:45"))
+    }
+
+    @Test fun climaDetectaCalorComUvENaoQuebraComNaN() {
+        val day = LocalDate.of(2026, 12, 16)
+        val now = java.time.LocalDateTime.of(day, LocalTime.of(10, 0))
+        val hot = com.trevisolli.agendawidget.data.WeatherSource.Weather(
+            code = 0,
+            temp = 31.0,
+            isDay = true,
+            hours = listOf(
+                com.trevisolli.agendawidget.data.WeatherSource.Hour(now, 0, 0, 31.0, apparentTemp = 35.0, uvIndex = 9.0),
+            ),
+            fetchedAt = System.currentTimeMillis(),
+            apparentTemp = 34.0,
+            uvMax = 9.5,
+        )
+        val insights = com.trevisolli.agendawidget.data.WeatherSource.insights(hot, emptyList(), now, zone)
+        assertTrue(insights.any { it.contains("Calor forte") && it.contains("UV alto") })
+
+        val nanWeather = com.trevisolli.agendawidget.data.WeatherSource.Weather(
+            code = 0,
+            temp = Double.NaN,
+            isDay = true,
+            hours = emptyList(),
+            fetchedAt = 0L,
+        )
+        assertEquals("Céu limpo", nanWeather.label)
+        assertTrue(com.trevisolli.agendawidget.data.WeatherSource.insights(nanWeather, emptyList(), now, zone).isEmpty())
+    }
+
+    @Test fun weatherParseAceitaCacheAntigoENovoFormato() {
+        val legacy = org.json.JSONObject(
+            """{"fetchedAt":123,"current":{"temperature_2m":23.4,"weather_code":3,"is_day":1},"hourly":{"time":["2026-12-16T12:00"],"precipitation_probability":[20],"weather_code":[3],"temperature_2m":[24.0]}}""",
+        )
+        val parsedLegacy = com.trevisolli.agendawidget.data.WeatherSource.parse(legacy)
+        assertEquals(23.4, parsedLegacy.temp, 0.01)
+        assertEquals(-1, parsedLegacy.humidity)
+        assertNull(parsedLegacy.sunset)
+
+        val rich = org.json.JSONObject(
+            """{"fetchedAt":456,"current":{"temperature_2m":28.0,"apparent_temperature":31.5,"relative_humidity_2m":82,"wind_speed_10m":18.0,"weather_code":1,"is_day":1},"hourly":{"time":["2026-12-16T12:00"],"precipitation_probability":[10],"weather_code":[1],"temperature_2m":[28.0],"apparent_temperature":[31.5],"uv_index":[8.4]},"daily":{"sunrise":["2026-12-16T05:18"],"sunset":["2026-12-16T18:52"],"uv_index_max":[9.2]}}""",
+        )
+        val parsedRich = com.trevisolli.agendawidget.data.WeatherSource.parse(rich)
+        assertEquals(82, parsedRich.humidity)
+        assertEquals("18:52", parsedRich.sunset)
+        assertEquals(9.2, parsedRich.uvMax, 0.01)
+    }
+
+    @Test fun slotsTrataEventoMultidiaMeiaNoiteEDepoisDas20h() {
+        val day = LocalDate.of(2026, 12, 16)
+        val items = listOf(
+            // Evento multidia que começou ontem e termina hoje às 10:30.
+            event("Conferência", java.time.LocalDateTime.of(day.minusDays(1), LocalTime.of(18, 0)), java.time.LocalDateTime.of(day, LocalTime.of(10, 30))),
+            // Evento à noite que atravessa a meia-noite (21:00 -> 01:00): não pode poluir janela 8h–20h!
+            event("Show", java.time.LocalDateTime.of(day, LocalTime.of(21, 0)), java.time.LocalDateTime.of(day.plusDays(1), LocalTime.of(1, 0))),
+        )
+        val ranges = Slots.freeRangesForDay(items, day, zone)
+        assertEquals(listOf(LocalTime.of(10, 30) to LocalTime.of(20, 0)), ranges)
+
+        val highlight = Slots.todayHighlight(items, zone, java.time.LocalDateTime.of(day, LocalTime.of(9, 0)))
+        assertEquals("janela livre 10:30–20:00", highlight)
+
+        // Depois das 19h não sugere janela livre diurna.
+        assertNull(Slots.todayHighlight(items, zone, java.time.LocalDateTime.of(day, LocalTime.of(19, 30))))
+    }
+
+    @Test fun summaryDestacaContaUrgenteComPixEContextoDoDia() {
+        val today = LocalDate.of(2026, 12, 16)
+        val now = java.time.LocalDateTime.of(today, LocalTime.of(9, 30))
+        val bill = Bills.Bill(
+            payee = "Alta Rede",
+            value = "R$ 129,90",
+            due = today,
+            code = "000201pix",
+            kind = "pix",
+            title = "Internet fibra",
+        )
+        val distant = Bills.Bill(
+            payee = "IPTU",
+            value = "R$ 500,00",
+            due = today.plusDays(20),
+            code = "123",
+            kind = "boleto",
+        )
+        val urgent = Summary.urgentBills(listOf(distant, bill), today)
+        assertEquals(listOf(bill), urgent)
+
+        val ruleText = Summary.rules(emptyList(), urgentBill = bill, today = today, zone = zone)
+        assertTrue(ruleText.contains("Internet fibra") && ruleText.contains("Pix pronto"))
+
+        val prompt = Summary.buildPrompt(
+            now = now,
+            relevant = emptyList(),
+            weather = null,
+            weatherInsights = emptyList(),
+            bills = urgent,
+            suggestions = listOf(
+                Suggestion(title = "Almoço com João", date = today, time = LocalTime.of(12, 30), kind = Kind.EVENT, origin = "WhatsApp", text = "almoço 12h30"),
+            ),
+            birthdays = listOf(Birthdays.Person("Ana Silva", 32)),
+            parcels = emptyList(),
+            freeSlot = "tarde livre 14:00–18:00",
+            memories = listOf(Memory.Fact(text = "Otomax da Amelie antes de dormir")),
+        )
+        assertTrue(prompt.contains("Pix pronto para copiar"))
+        assertTrue(prompt.contains("Almoço com João"))
+        assertTrue(prompt.contains("Ana Silva (32 anos)"))
+        assertTrue(prompt.contains("tarde livre 14:00–18:00"))
+        assertTrue(prompt.contains("Otomax da Amelie"))
+    }
+}

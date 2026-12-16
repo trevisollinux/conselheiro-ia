@@ -68,23 +68,64 @@ object Briefing {
         }
 
         val weather = WeatherSource.load(context)
-        val advice = weather?.let { WeatherSource.advice(it, snapshot.items) }
+        val now = LocalDateTime.now(zone)
+        val weatherInsights = weather?.let { WeatherSource.insights(it, snapshot.items, now, zone) }.orEmpty()
+        val bills = Summary.urgentBills(Bills.all(context), today)
+        val birthdays = runCatching { Birthdays.on(context, today) }.getOrDefault(emptyList())
+        val freeSlot = if (slot == Slot.MORNING) Slots.todayHighlight(snapshot.items, zone, now) else null
+        val memories = Memory.all(context).takeLast(10)
         val inbox = InboxStore.recent(context, hours = if (slot == Slot.MORNING) 14 else 12)
-        val ruleText = when (slot) {
-            Slot.MORNING -> morningRules(snapshot.items, today, zone)
-            Slot.EVENING -> eveningRules(snapshot.items, completed, today, zone)
-        } + (weather?.let { "\n🌤 ${it.label}" } ?: "") + (advice?.let { "\n$it" } ?: "") +
-            InboxStore.countsLine(inbox)?.let { "\n$it" }.orEmpty()
+        val ruleText = buildString {
+            append(
+                when (slot) {
+                    Slot.MORNING -> morningRules(snapshot.items, today, zone)
+                    Slot.EVENING -> eveningRules(snapshot.items, completed, today, zone)
+                },
+            )
+            weather?.let { append("\n🌤 ").append(it.label) }
+            weatherInsights.take(2).forEach { append("\n").append(it) }
+            bills.firstOrNull()?.let { b ->
+                val pixTag = if (Bills.hasPix(b)) " · Pix pronto" else ""
+                append("\n💸 ").append(Bills.displayName(b))
+                b.value?.let { append(" (").append(it).append(")") }
+                append(" · ").append(Bills.dueStatus(b.due, today)).append(pixTag)
+            }
+            if (birthdays.isNotEmpty()) {
+                append("\n🎂 Aniversário hoje: ").append(birthdays.joinToString(", ") { it.name })
+            }
+            freeSlot?.let { append("\n🍃 ").append(it.replaceFirstChar { c -> c.uppercase() }) }
+            InboxStore.countsLine(inbox)?.let { append("\n").append(it) }
+        }
         if (!settings.aiLightReady) return@withContext ruleText
         val provider = settings.aiProvider
         try {
+            val extraContext = buildString {
+                if (weather != null) {
+                    append(WeatherSource.forecastLine(weather, now)).append("\n")
+                    if (weatherInsights.isNotEmpty()) append("Insights de tempo: ${weatherInsights.joinToString(" | ")}\n")
+                }
+                freeSlot?.let { append("Ritmo do dia: $it\n") }
+                if (bills.isNotEmpty()) {
+                    append("Contas vencendo logo:\n")
+                    bills.forEach { b ->
+                        val valText = b.value?.let { " ($it)" } ?: ""
+                        val pixTag = if (Bills.hasPix(b)) " · Pix pronto" else ""
+                        append("- ${Bills.displayName(b)}$valText · ${Bills.dueStatus(b.due, today)}$pixTag\n")
+                    }
+                }
+                if (birthdays.isNotEmpty()) {
+                    append("Aniversários hoje: ${birthdays.joinToString(", ") { b -> b.name + (b.age?.let { " ($it anos)" } ?: "") }}\n")
+                }
+                if (memories.isNotEmpty()) {
+                    append("Memória pessoal:\n")
+                    memories.forEach { append("- ${it.text}\n") }
+                }
+                append(InboxStore.promptBlock(inbox))
+            }
             val text = AiClient.complete(
                 provider, settings.keyFor(provider), settings.effectiveLightModelFor(provider),
                 SYSTEM,
-                aiPrompt(slot, snapshot.items, completed, today, zone) +
-                    (weather?.let { WeatherSource.forecastLine(it) + "\n" } ?: "") +
-                    (advice?.let { "Conselho de tempo: $it\n" } ?: "") +
-                    InboxStore.promptBlock(inbox),
+                aiPrompt(slot, snapshot.items, completed, today, zone) + extraContext,
             ).trim()
             text.ifBlank { ruleText }
         } catch (e: Exception) {
@@ -144,12 +185,14 @@ object Briefing {
     }
 
     private const val SYSTEM =
-        "Você é o Consigliere, um conselheiro pessoal calmo e acolhedor, direto e sem enrolação. " +
-            "Escreva em português do Brasil, no máximo 5 linhas curtas, usando tópicos com '•' quando listar. " +
-            "Manhã: o plano do dia e a prioridade número 1. Fim do dia: o que foi feito, o que ficou e o que vem amanhã. " +
-            "Se o tempo pedir, dê o conselho prático (guarda-chuva, calor). Se houver mensagens recebidas, destaque no máximo 3 " +
-            "que pedem ação (quem e o quê, em poucas palavras) e ignore propaganda e avisos automáticos. " +
-            "Pode usar no máximo uma imagem curta de natureza. Sem markdown além dos '•'."
+        "Você é o Consigliere, um conselheiro pessoal calmo, atento e direto, sem enrolação. " +
+            "Escreva em português do Brasil, no máximo 6 linhas curtas, usando tópicos com '•' quando listar. " +
+            "Manhã: plano do dia, prioridade número 1 e melhor janela livre para resolver pendências. " +
+            "Fim do dia: o que foi feito, o que ficou e o que vem amanhã. " +
+            "Traga insights práticos além da agenda quando relevantes: tempo (janela seca, guarda-chuva, casaco à noite, calor/UV), " +
+            "contas vencendo (avisando se o Pix já está pronto), aniversários hoje e até 3 mensagens que pedem ação " +
+            "(quem e o quê, ignorando propaganda e avisos automáticos). " +
+            "Sem markdown além dos '•'."
 
     private fun aiPrompt(slot: Slot, items: List<AgendaItem>, completed: List<String>, today: LocalDate, zone: ZoneId): String {
         val relevant = items.filter { it.overdue || !dateOf(it, zone).isAfter(today.plusDays(1)) }.take(30)

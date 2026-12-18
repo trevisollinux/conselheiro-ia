@@ -16,7 +16,7 @@ android {
         // então todo APK novo instala por cima mesmo que ninguém lembre de mudar a versão.
         val ciBuild = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = ciBuild?.let { 1000 + it } ?: 51
-        versionName = "3.8.1"
+        versionName = "3.9"
         buildConfigField("String", "BUILD_NUMBER", "\"${ciBuild ?: "local"}\"")
 
         // Só celulares reais (ARM): deixa o APK bem menor.

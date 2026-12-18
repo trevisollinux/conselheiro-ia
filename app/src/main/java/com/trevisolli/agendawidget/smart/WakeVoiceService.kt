@@ -110,7 +110,7 @@ class WakeVoiceService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Ativação por voz ligada")
-            .setContentText("Diga “Consigliere” para conversar por voz.")
+            .setContentText("Diga “${Settings(this).wakeWord.label}” para conversar por voz.")
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -121,12 +121,13 @@ class WakeVoiceService : Service() {
     private class MicrophoneInterrupted : IOException("O Android interrompeu o microfone")
 
     private suspend fun listen() {
+        val choice = Settings(this).wakeWord
         Model(WakeModel.path(this).absolutePath).use { model ->
             var retries = 0
             while (hasMicrophone(this)) {
                 try {
                     val source = if (retries >= 2) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
-                    listenWithMicrophone(model, source) { retries = 0 }
+                    listenWithMicrophone(model, source, choice) { retries = 0 }
                 } catch (_: MicrophoneInterrupted) {
                     currentCoroutineContext().ensureActive()
                     retries = (retries + 1).coerceAtMost(5)
@@ -140,7 +141,7 @@ class WakeVoiceService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun listenWithMicrophone(model: Model, source: Int, onSignal: () -> Unit) {
+    private suspend fun listenWithMicrophone(model: Model, source: Int, choice: WakeWord, onSignal: () -> Unit) {
         val minimum = AudioRecord.getMinBufferSize(WakeAudio.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minimum > 0) { "Microfone sem suporte ao formato de voz" }
         val audio = AudioRecord(
@@ -150,7 +151,7 @@ class WakeVoiceService : Service() {
         recorder = audio
         try {
             if (audio.state != AudioRecord.STATE_INITIALIZED) throw MicrophoneInterrupted()
-            Recognizer(model, WakeAudio.RATE.toFloat(), WakePhrase.grammar).use { recognition ->
+            Recognizer(model, WakeAudio.RATE.toFloat(), WakePhrase.grammar(choice)).use { recognition ->
                 recognition.setWords(true)
                 recognition.setEndpointerDelays(5.0f, 0.45f, 15.0f)
                 val frame = ShortArray(WakeAudio.FRAME)
@@ -197,7 +198,7 @@ class WakeVoiceService : Service() {
                     if (silenced) continue
                     recent.add(frame, count)
                     if (!recognition.acceptWaveForm(frame, count)) continue
-                    val activation = WakePhrase.activation(recognition.result)
+                    val activation = WakePhrase.activation(recognition.result, choice)
                     val firstQuestion = if (activation == WakePhrase.Activation.QUESTION) {
                         recent.pcm()
                     } else null
@@ -473,7 +474,7 @@ class WakeVoiceService : Service() {
 
         const val IDLE = "Escuta desativada"
         const val STARTING = "Iniciando a escuta…"
-        const val LISTENING = "Escutando “Consigliere”"
+        const val LISTENING = "Escutando a palavra de ativação"
         const val FOLLOW_UP = "Ouvindo a pergunta"
         const val WAITING_FOR_MIC = "Aguardando o Android liberar o microfone"
         const val LIVE_CONNECTING = "Conectando ao Gemini Live…"
@@ -503,25 +504,53 @@ class WakeVoiceService : Service() {
     }
 }
 
+/** Palavra que liga a conversa por voz. */
+enum class WakeWord(val label: String, val spoken: String, val hint: String) {
+    CONSIGLIERE("Consigliere", "consigliere", "Palavra longa: quase nunca liga sozinha."),
+    CONSI("Consi", "consi", "Mais fácil de falar, mas pode ligar sozinha em conversas."),
+}
+
 internal object WakePhrase {
-    // O vocabulário concorrente evita que frases parecidas sejam forçadas para a palavra de ativação.
-    val grammar = """["consigliere","consiglieri","consigliere [unk]","consiglieri [unk]","considera","considerare","consiglia","consigliare","consiglio","consigli","conseguire","segue","conseguenze","tom sedie","tony blair","[unk]"]"""
+    // Palavras parecidas no vocabulário "puxam" o que não é a ativação; sem elas o reconhecedor
+    // força qualquer coisa semelhante para a palavra de ativação.
+    private const val DECOYS =
+        "\"considera\",\"considerare\",\"consiglia\",\"consigliare\",\"consiglio\",\"consigli\"," +
+            "\"conseguire\",\"segue\",\"conseguenze\",\"tom sedie\",\"tony blair\""
+    // Para a palavra curta, mais iscas: "consi" sozinho é fácil de confundir com fala comum.
+    private const val SHORT_DECOYS =
+        "\"conosci\",\"conosce\",\"consenso\",\"consumo\",\"consulta\",\"consta\",\"console\"," +
+            "\"consorzio\",\"consapevole\",\"consegue\",\"conti\",\"conto\",\"contro\",\"cosi\",\"come\",\"con\""
+
+    /** Palavras que contam como ativação (a curta também aceita a palavra inteira). */
+    fun words(choice: WakeWord): Set<String> =
+        if (choice == WakeWord.CONSI) setOf("consi", "consigliere", "consiglieri") else setOf("consigliere", "consiglieri")
+
+    fun grammar(choice: WakeWord): String {
+        val accepted = words(choice)
+        val entries = accepted.flatMap { listOf("\"$it\"", "\"$it [unk]\"") }.joinToString(",")
+        val decoys = if (choice == WakeWord.CONSI) "$DECOYS,$SHORT_DECOYS" else DECOYS
+        return "[$entries,$decoys,\"[unk]\"]"
+    }
+
+    /** "consi" dura meio segundo: exige mais certeza para não ligar sozinho. */
+    fun minimumConfidence(choice: WakeWord) = if (choice == WakeWord.CONSI) 0.85 else 0.50
 
     enum class Activation { WORD, QUESTION }
 
-    fun activation(result: String): Activation? = runCatching {
+    fun activation(result: String, choice: WakeWord = WakeWord.CONSIGLIERE): Activation? = runCatching {
         val words = JSONObject(result).optJSONArray("result") ?: return null
         val first = words.optJSONObject(0) ?: return null
-        if (!isActivation(first.optString("word"), first.optDouble("conf", 0.0))) return null
+        if (!isActivation(first.optString("word"), first.optDouble("conf", 0.0), choice)) return null
+        val accepted = words(choice)
         val question = (1 until words.length()).any { i ->
             val part = words.optJSONObject(i) ?: return@any false
             val word = part.optString("word")
             val duration = part.optDouble("end", 0.0) - part.optDouble("start", 0.0)
-            duration >= 0.15 && word.isNotBlank() && word != "consigliere" && word != "consiglieri"
+            duration >= 0.15 && word.isNotBlank() && word !in accepted
         }
         if (question) Activation.QUESTION else Activation.WORD
     }.getOrNull()
 
-    fun isActivation(word: String, confidence: Double): Boolean =
-        (word == "consigliere" || word == "consiglieri") && confidence >= 0.50
+    fun isActivation(word: String, confidence: Double, choice: WakeWord = WakeWord.CONSIGLIERE): Boolean =
+        word in words(choice) && confidence >= minimumConfidence(choice)
 }

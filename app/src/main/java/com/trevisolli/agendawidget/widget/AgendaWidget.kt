@@ -117,6 +117,8 @@ class AgendaWidget : GlanceAppWidget() {
                 }
                 widget.update(context, id)
             }
+            runCatching { FocusWidget.push(context, snapshot) }
+            runCatching { VoiceWidget.push(context) }
         }
     }
 }
@@ -125,7 +127,7 @@ class AgendaWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = AgendaWidget()
 }
 
-private val TASK_ID = ActionParameters.Key<String>("taskId")
+internal val TASK_ID = ActionParameters.Key<String>("taskId")
 private val MOVE_KEY = ActionParameters.Key<String>("moveKey")
 private val RANGE_PARAM = ActionParameters.Key<String>("range")
 private val RANGE_KEY = stringPreferencesKey("range")

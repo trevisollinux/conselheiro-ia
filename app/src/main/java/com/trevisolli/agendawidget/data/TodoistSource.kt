@@ -48,6 +48,11 @@ object TodoistSource {
                     taskId = task.optString("id").ifBlank { null },
                     // Recorrente perderia a repetição ao trocar a data.
                     moveKey = task.optString("id").takeIf { it.isNotBlank() && !due.optBoolean("is_recurring") }?.let { "T:$it" },
+                    description = task.optString("description")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .take(160)
+                        .ifBlank { null },
                 )
             }
             cursor = page.optString("next_cursor").takeIf { !page.isNull("next_cursor") && it.isNotBlank() }

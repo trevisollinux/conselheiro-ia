@@ -36,9 +36,15 @@ internal val MIC_GREEN = Color(0xFF8A2B3D)
 internal fun chatIntent(context: Context): Intent = Intent(context, ChatActivity::class.java)
     .setData(Uri.parse("consigliere://chat/text")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-/** Barra "escreva ou fale" usada nos dois widgets: caixa de texto abre a conversa, o microfone abre o gravador. */
+/** Barra "escreva ou fale" usada nos widgets: caixa de texto abre a conversa, o microfone abre o gravador. */
 @Composable
-internal fun ChatBar(context: Context, field: Color, hint: Color, height: Dp = 42.dp) {
+internal fun ChatBar(
+    context: Context,
+    field: Color,
+    hint: Color,
+    height: Dp = 42.dp,
+    placeholder: String = "Fale ou escreva…",
+) {
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = GlanceModifier
@@ -49,7 +55,7 @@ internal fun ChatBar(context: Context, field: Color, hint: Color, height: Dp = 4
                 .clickable(actionStartActivity(chatIntent(context))),
         ) {
             Text(
-                text = "Escreva ou fale com o Consigliere…",
+                text = placeholder,
                 style = TextStyle(color = ColorProvider(hint), fontSize = 13.sp),
                 maxLines = 1,
             )

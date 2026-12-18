@@ -36,6 +36,7 @@ object AiClient {
                 .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")),
     )
 
+    @Volatile
     private var prefs: android.content.SharedPreferences? = null
 
     fun attach(prefs: android.content.SharedPreferences) {
@@ -142,7 +143,7 @@ object AiClient {
         return until
     }
 
-    private val SUGGESTED = Regex("use (?:models/)?([A-Za-z0-9][A-Za-z0-9._-]+)")
+    private val SUGGESTED = Regex("use (?:models/)?((?:gemini|claude|gpt|o\\d)[A-Za-z0-9._-]+)")
 
     /** [jpeg]: imagem opcional (print), já reduzida. */
     /** [audio]: áudio opcional (bytes, mime), só no Gemini. */
@@ -191,8 +192,9 @@ object AiClient {
             val msg = e.message.orEmpty()
             val suggested = SUGGESTED.find(msg)?.groupValues?.get(1)?.trimEnd('.')
             if (!msg.startsWith("HTTP 404") || suggested == null || suggested == first) throw e
+            val answer = withRetryOnTimeout(provider) { call(provider, key, suggested, system, user, image, sound, thinking, jsonResponse) }
             redirects[modelKey] = suggested
-            withRetryOnTimeout(provider) { call(provider, key, suggested, system, user, image, sound, thinking, jsonResponse) }
+            answer
         }
     }
 
@@ -305,8 +307,13 @@ object AiClient {
                     .put(JSONObject().put("role", if (Regex("^o[0-9]+").containsMatchIn(model)) "developer" else "system").put("content", system))
                     .put(JSONObject().put("role", "user").put("content", content)),
             )
-        if (supportsThinking(AiProvider.OPENAI, model) && thinking.apiValue != null && thinking != AiThinking.NONE) {
-            body.put("reasoning_effort", thinking.apiValue)
+        if (supportsThinking(AiProvider.OPENAI, model)) {
+            val effort = when {
+                thinking == AiThinking.NONE && model.startsWith("gpt-5") -> "minimal"
+                thinking.apiValue != null && thinking != AiThinking.NONE -> thinking.apiValue
+                else -> null
+            }
+            if (effort != null) body.put("reasoning_effort", effort)
         }
         if (jsonResponse) {
             body.put("response_format", JSONObject().put("type", "json_object"))
@@ -317,7 +324,12 @@ object AiClient {
             body,
         )
         res.optJSONObject("usage")?.let { AiUsage.record(model, it.optLong("prompt_tokens"), it.optLong("completion_tokens")) }
-        return res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+        val choice = res.optJSONArray("choices")?.optJSONObject(0)
+            ?: throw IOException("a IA devolveu resposta vazia")
+        val msg = choice.optJSONObject("message") ?: throw IOException("a IA devolveu resposta vazia")
+        val refusal = if (msg.isNull("refusal")) "" else msg.optString("refusal", "")
+        if (refusal.isNotBlank()) throw IOException("a IA recusou o pedido")
+        return if (msg.isNull("content")) "" else msg.optString("content", "")
     }
 
     private fun gemini(
@@ -342,35 +354,39 @@ object AiClient {
         val genConfig = JSONObject()
         if (jsonResponse) genConfig.put("responseMimeType", "application/json")
         when {
+            supportsThinkingLevel && thinking == AiThinking.NONE -> {
+                val fastLevel = if ("flash-lite" in model) "minimal" else "low"
+                genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", fastLevel))
+            }
             thinking == AiThinking.NONE -> genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             supportsThinkingLevel && thinking.apiValue != null ->
                 genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", thinking.apiValue))
         }
-        val res = if (genConfig.length() > 0) {
-            try {
-                Http.postJson(url, headers, JSONObject(body.toString()).put("generationConfig", genConfig))
-            } catch (e: IOException) {
-                // Modelo que não aceita thinkingBudget/thinkingLevel: manda de novo mantendo só responseMimeType (se houver).
-                val message = e.message.orEmpty()
-                if (message.startsWith("HTTP 400") && "thinking" in message.lowercase()) {
-                    val fallbackBody = if (jsonResponse) {
-                        JSONObject(body.toString()).put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-                    } else body
-                    Http.postJson(url, headers, fallbackBody)
-                } else throw e
-            }
-        } else {
+        // Muta body diretamente em vez de clonar body.toString() (evita duplicar 24 MB+ de áudio Base64 na RAM).
+        if (genConfig.length() > 0) body.put("generationConfig", genConfig)
+        val res = try {
             Http.postJson(url, headers, body)
+        } catch (e: IOException) {
+            // Modelo que não aceita thinkingBudget/thinkingLevel: tenta sem thinkingConfig mantendo responseMimeType.
+            val message = e.message.orEmpty()
+            if (genConfig.has("thinkingConfig") && message.startsWith("HTTP 400") && "thinking" in message.lowercase()) {
+                genConfig.remove("thinkingConfig")
+                if (genConfig.length() == 0) body.remove("generationConfig")
+                Http.postJson(url, headers, body)
+            } else throw e
         }
         // Raciocínio ("thoughts") é cobrado como saída.
         res.optJSONObject("usageMetadata")?.let {
             AiUsage.record(model, it.optLong("promptTokenCount"), it.optLong("candidatesTokenCount") + it.optLong("thoughtsTokenCount"))
         }
-        val out = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+        val candidate = res.optJSONArray("candidates")?.optJSONObject(0)
+            ?: throw IOException("a IA não devolveu resposta")
+        val out = candidate.optJSONObject("content")?.optJSONArray("parts")
+            ?: throw IOException("a IA bloqueou ou devolveu resposta vazia (${candidate.optString("finishReason").ifBlank { "sem conteúdo" }})")
         return buildString {
             for (i in 0 until out.length()) {
-                val part = out.getJSONObject(i)
-                if (!part.optBoolean("thought")) append(part.optString("text"))
+                val part = out.optJSONObject(i) ?: continue
+                if (!part.optBoolean("thought") && !part.isNull("text")) append(part.optString("text", ""))
             }
         }
     }

@@ -54,7 +54,9 @@ class MeetingService : Service() {
         fun stop(context: Context) = context.startService(Intent(context, MeetingService::class.java).setAction(ACTION_STOP))
     }
 
-    private var recorder: MediaRecorder? = null
+    private val lock = Any()
+    @Volatile private var recorder: MediaRecorder? = null
+    private var ticker: kotlinx.coroutines.Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -70,7 +72,20 @@ class MeetingService : Service() {
             return START_NOT_STICKY
         }
         if (recorder != null) return START_NOT_STICKY
-        startForegroundCompat()
+        val hasMic = ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            FailLog.add(this, "Gravação de conversa", "sem permissão de microfone")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            startForegroundCompat()
+        } catch (e: Exception) {
+            FailLog.add(this, "Gravação de conversa", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         // Em ligação, o microfone é da ligação: gravar aqui cortaria a sua voz no WhatsApp.
         if (inCall()) {
             MeetingState.state.value = MeetingState.S(blockedByCall = true)
@@ -91,30 +106,33 @@ class MeetingService : Service() {
             r.prepare()
             r.start()
         } catch (e: Exception) {
-            r.release()
+            runCatching { r.release() }
+            FailLog.add(this, "Gravação de conversa", e)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        recorder = r
+        synchronized(lock) { recorder = r }
         MeetingState.state.value = MeetingState.S(recording = true)
-        scope.launch {
+        ticker?.cancel()
+        ticker = scope.launch {
             while (isActive && recorder != null) {
                 delay(1000)
                 val s = MeetingState.state.value
                 // Entrou uma ligação: pausa e devolve o microfone; quando ela acaba, volta a gravar sozinho.
                 val call = inCall()
                 if (call && !s.pausedForCall) {
-                    runCatching { recorder?.pause() }
-                    MeetingState.state.value = s.copy(pausedForCall = true, silentSeconds = 0)
+                    val paused = synchronized(lock) { runCatching { recorder?.pause(); true }.getOrDefault(false) }
+                    if (paused) MeetingState.state.value = s.copy(pausedForCall = true, silentSeconds = 0)
                     continue
                 }
                 if (!call && s.pausedForCall) {
-                    runCatching { recorder?.resume() }
-                    MeetingState.state.value = s.copy(pausedForCall = false)
+                    val resumed = synchronized(lock) { runCatching { recorder?.resume(); true }.getOrDefault(false) }
+                    if (resumed) MeetingState.state.value = s.copy(pausedForCall = false)
                     continue
                 }
                 if (s.pausedForCall) continue
-                val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                val amp = synchronized(lock) { runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0) }
                 MeetingState.state.value = s.copy(
                     seconds = s.seconds + 1,
                     silentSeconds = if (amp < 30) s.silentSeconds + 1 else 0,
@@ -150,22 +168,26 @@ class MeetingService : Service() {
         }
     }
 
-    /** Para a gravação e manda para o resumo em segundo plano. */
+    /** Para a gravação, persiste na fila durável (WorkManager) sem perder o áudio e encerra o serviço. */
     private fun finish() {
-        val r = recorder ?: run { stopSelf(); return }
-        recorder = null
+        ticker?.cancel()
+        ticker = null
+        val r = synchronized(lock) {
+            val current = recorder
+            recorder = null
+            current
+        } ?: run { stopSelf(); return }
         val ok = runCatching { r.stop() }.isSuccess
-        r.release()
+        runCatching { r.release() }
         val seconds = MeetingState.state.value.seconds
         MeetingState.state.value = MeetingState.S()
         val f = file(this)
         val app = applicationContext
         if (ok && f.exists() && f.length() > 4_000 && seconds >= 5) {
-            val audio = f.readBytes()
-            f.delete()
+            // Move o arquivo para a fila durável antes de soltar o ForegroundService (o Android nunca perde a gravação).
             Background.scope.launch {
-                val answer = Assistant.handleMeeting(app, audio, "audio/aac")
-                Notify.post(app, "meeting_done", "Resumos de conversas", 94, "📝 Resumo da conversa", answer.text, answer.actions)
+                runCatching { VoiceQueue.enqueueFile(app, f, "audio/aac", meeting = true, now = true) }
+                    .onFailure { FailLog.add(app, "Gravação de conversa", it) }
             }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -173,8 +195,12 @@ class MeetingService : Service() {
     }
 
     override fun onDestroy() {
-        recorder?.let { runCatching { it.stop() }; it.release() }
-        recorder = null
+        ticker?.cancel()
+        ticker = null
+        synchronized(lock) {
+            recorder?.let { runCatching { it.stop() }; runCatching { it.release() } }
+            recorder = null
+        }
         MeetingState.state.value = MeetingState.S()
         scope.cancel()
         super.onDestroy()

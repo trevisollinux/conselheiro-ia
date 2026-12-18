@@ -51,15 +51,17 @@ internal object GeminiLiveTools {
         }
     }
 
+    private fun JSONObject.optStr(key: String): String = if (isNull(key)) "" else optString(key, "")
+
     fun answer(context: Context, name: String, args: JSONObject, allowPersonal: () -> Boolean): JSONObject = when (name) {
         END -> result("A pessoa encerrou a conversa. Despeça-se brevemente.")
         "consultar_previsao" -> result(
             WeatherSource.load(context)?.let(WeatherSource::dailyForecastLine)?.takeIf { it.isNotBlank() }
                 ?: "Previsão atualizada indisponível.",
         )
-        "consultar_agenda" -> if (allowPersonal()) agenda(context, args.optString("data")) else locked()
+        "consultar_agenda" -> if (allowPersonal()) agenda(context, args.optStr("data")) else locked()
         "buscar_mensagens" -> if (allowPersonal()) {
-            val query = args.optString("consulta").take(100).trim()
+            val query = args.optStr("consulta").take(100).trim()
             if (query.isBlank()) result("Peça um assunto, remetente ou palavra para buscar.")
             else {
                 val found = Assistant.lookupMessages(context, query)
@@ -69,7 +71,7 @@ internal object GeminiLiveTools {
         "criar_evento" -> if (allowPersonal()) createEvent(context, args) else locked()
         "criar_tarefa" -> if (allowPersonal()) createTask(context, args) else locked()
         "guardar_memoria" -> if (allowPersonal()) {
-            val fact = args.optString("fato").trim().take(400)
+            val fact = args.optStr("fato").trim().take(240)
             if (fact.isBlank()) result("Informe o que guardar.")
             else {
                 Memory.add(context, fact)
@@ -80,11 +82,11 @@ internal object GeminiLiveTools {
     }
 
     private fun createEvent(context: Context, args: JSONObject): JSONObject {
-        val title = args.optString("titulo").trim().take(120)
+        val title = args.optStr("titulo").trim().take(120)
         if (title.isBlank()) return result("Faltou o título do compromisso.")
-        val date = args.optString("data").trim().takeIf { it.isNotBlank() }
+        val date = args.optStr("data").trim().takeIf { it.isNotBlank() }
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now()
-        val time = args.optString("hora").trim().takeIf { it.isNotBlank() }
+        val time = args.optStr("hora").trim().takeIf { it.isNotBlank() }
             ?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
         val id = CalendarWriter.insert(context, title, date, time, 60, "Criado por voz no Consigliere")
             ?: return result("Não consegui criar na agenda. Peça para liberar a permissão de escrita na agenda.")
@@ -93,11 +95,11 @@ internal object GeminiLiveTools {
     }
 
     private fun createTask(context: Context, args: JSONObject): JSONObject {
-        val title = args.optString("titulo").trim().take(140)
+        val title = args.optStr("titulo").trim().take(140)
         if (title.isBlank()) return result("Faltou o título da tarefa.")
-        val date = args.optString("data").trim().takeIf { it.isNotBlank() }
+        val date = args.optStr("data").trim().takeIf { it.isNotBlank() }
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        val time = args.optString("hora").trim().takeIf { it.isNotBlank() }
+        val time = args.optStr("hora").trim().takeIf { it.isNotBlank() }
             ?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
         val token = Settings(context).todoistToken
         return if (token.isNotBlank()) {

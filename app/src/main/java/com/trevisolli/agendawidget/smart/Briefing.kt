@@ -27,6 +27,9 @@ import com.trevisolli.agendawidget.data.Source
 import com.trevisolli.agendawidget.data.TodoistSource
 import com.trevisolli.agendawidget.data.WeatherSource
 import com.trevisolli.agendawidget.widget.AgendaWidget
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -50,7 +53,7 @@ object Briefing {
 
     // ---------- Montagem ----------
 
-    suspend fun build(context: Context, slot: Slot): String {
+    suspend fun build(context: Context, slot: Slot): String = withContext(Dispatchers.IO) {
         val snapshot = AgendaRepository.refresh(context)
         AgendaWidget.push(context, snapshot)
         val settings = Settings(context)
@@ -72,9 +75,9 @@ object Briefing {
             Slot.EVENING -> eveningRules(snapshot.items, completed, today, zone)
         } + (weather?.let { "\n🌤 ${it.label}" } ?: "") + (advice?.let { "\n$it" } ?: "") +
             InboxStore.countsLine(inbox)?.let { "\n$it" }.orEmpty()
-        if (!settings.aiLightReady) return ruleText
+        if (!settings.aiLightReady) return@withContext ruleText
         val provider = settings.aiProvider
-        return try {
+        try {
             val text = AiClient.complete(
                 provider, settings.keyFor(provider), settings.effectiveLightModelFor(provider),
                 SYSTEM,
@@ -235,10 +238,11 @@ object Briefing {
             wm.cancelUniqueWork(name)
             return
         }
-        val now = LocalDateTime.now()
-        var next = now.toLocalDate().atTime(hour, 0)
-        if (!next.isAfter(now.plusMinutes(1))) next = next.plusDays(1)
-        val delay = Duration.between(now, next).toMillis()
+        val zone = ZoneId.systemDefault()
+        val now = java.time.ZonedDateTime.now(zone)
+        var next = now.toLocalDate().atTime(hour, 0).atZone(zone)
+        if (!next.isAfter(now.plusMinutes(15))) next = next.plusDays(1)
+        val delay = Duration.between(now, next).toMillis().coerceAtLeast(60_000L)
         wm.enqueueUniqueWork(
             name,
             policy,
@@ -255,14 +259,22 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val slot = Briefing.Slot.valueOf(inputData.getString("slot") ?: return Result.failure())
         val s = Settings(applicationContext)
         val enabled = if (slot == Briefing.Slot.MORNING) s.briefMorningOn else s.briefEveningOn
-        if (enabled) {
-            val text = Briefing.build(applicationContext, slot)
-            Briefing.save(applicationContext, Briefing.Entry(System.currentTimeMillis(), slot, text))
-            if (s.briefNotify) Briefing.notify(applicationContext, slot, text)
+        return try {
+            if (enabled) {
+                val text = Briefing.build(applicationContext, slot)
+                Briefing.save(applicationContext, Briefing.Entry(System.currentTimeMillis(), slot, text))
+                if (s.briefNotify) Briefing.notify(applicationContext, slot, text)
+            }
+            Result.success()
+        } catch (e: Exception) {
+            FailLog.add(applicationContext, "Briefing automático", e)
+            Result.retry()
+        } finally {
+            // Sempre reagenda o próximo dia mesmo se hoje falhou (nunca quebra a corrente de briefings).
+            withContext(NonCancellable) {
+                val hour = if (slot == Briefing.Slot.MORNING) s.briefMorningHour else s.briefEveningHour
+                Briefing.schedule(applicationContext, slot, enabled, hour, ExistingWorkPolicy.APPEND_OR_REPLACE)
+            }
         }
-        // Próximo dia: entra na fila depois deste (não cancela a execução atual).
-        val hour = if (slot == Briefing.Slot.MORNING) s.briefMorningHour else s.briefEveningHour
-        Briefing.schedule(applicationContext, slot, enabled, hour, ExistingWorkPolicy.APPEND_OR_REPLACE)
-        return Result.success()
     }
 }

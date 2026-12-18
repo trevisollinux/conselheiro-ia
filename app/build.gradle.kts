@@ -67,6 +67,7 @@ android {
     }
     packaging {
         resources.excludes += listOf("META-INF/LICENSE.md", "META-INF/NOTICE.md", "META-INF/LICENSE.txt", "META-INF/NOTICE.txt")
+        resources.merges += listOf("META-INF/mailcap", "META-INF/javamail.providers")
     }
     testOptions {
         // Testes de JVM: chamadas ao Android devolvem valores padrão em vez de quebrar.

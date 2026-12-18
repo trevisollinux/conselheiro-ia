@@ -89,7 +89,7 @@ class VoiceActivity : ComponentActivity() {
             }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    private var conversation = false
+    private var conversation by mutableStateOf(false)
     private var spoken: SpokenReply? = null
     private var replyJob: Job? = null
     private var speaking by mutableStateOf(false)
@@ -262,8 +262,17 @@ class VoiceActivity : ComponentActivity() {
             return
         }
         val farewell = java.util.concurrent.atomic.AtomicBoolean()
-        think(shouldClose = { farewell.get() }) {
-            Assistant.hear(it, audio, r.mime, onFarewell = { farewell.set(true) }, quickVoice = true)
+        think(shouldClose = { farewell.get() }) { app ->
+            try {
+                Assistant.hear(app, audio, r.mime, onFarewell = { farewell.set(true) }, quickVoice = true)
+            } catch (e: java.io.IOException) {
+                com.trevisolli.agendawidget.smart.VoiceQueue.add(app, audio, r.mime)
+                com.trevisolli.agendawidget.smart.FailLog.add(app, "Conversa por voz", e)
+                ChatMessage(fromUser = false, text = "⏳ Não deu agora (${com.trevisolli.agendawidget.smart.AiClient.friendly(e)}). Guardei o áudio e anoto assim que voltar.")
+            } catch (e: Exception) {
+                com.trevisolli.agendawidget.smart.FailLog.add(app, "Conversa por voz", e)
+                ChatMessage(fromUser = false, text = "⚠️ Não consegui responder: ${com.trevisolli.agendawidget.smart.AiClient.friendly(e)}")
+            }
         }
     }
 
@@ -276,16 +285,25 @@ class VoiceActivity : ComponentActivity() {
         val job = com.trevisolli.agendawidget.smart.Background.scope.async { block(app) }
         work = job
         lifecycleScope.launch {
-            val result = runCatching { job.await() }.getOrNull()
+            val result = try {
+                job.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.trevisolli.agendawidget.smart.FailLog.add(app, "Voz", e)
+                ChatMessage(fromUser = false, text = "⚠️ Não consegui responder agora: ${com.trevisolli.agendawidget.smart.AiClient.friendly(e)}")
+            }
             answer = result
             phase = "done"
             work = null
-            if (result != null && (conversation || Settings(this@VoiceActivity).speakWidgetReplies) &&
+            if ((conversation || Settings(this@VoiceActivity).speakWidgetReplies) &&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !isFinishing
             ) {
                 speak(result.text) { delivered ->
                     if (shouldClose()) finish()
-                    else if (delivered && conversation && result.actions.isEmpty() && !isFinishing) start()
+                    else if (delivered && conversation && result.actions.isEmpty() &&
+                        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !isFinishing
+                    ) start()
                 }
             }
         }

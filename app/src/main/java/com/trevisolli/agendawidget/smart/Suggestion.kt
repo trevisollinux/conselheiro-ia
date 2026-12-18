@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.UUID
 
@@ -72,11 +73,14 @@ object SuggestionStore {
         }
     }
 
-    /** Some sozinha: data que já passou, ou sem data e com mais de 5 dias. */
-    private fun expired(s: Suggestion): Boolean {
-        val today = LocalDate.now()
-        if (s.date != null) return s.date.isBefore(today) || (s.date == today && s.time != null && s.time.isBefore(LocalTime.now().minusHours(1)))
-        return System.currentTimeMillis() - s.createdAt > 5 * 86_400_000L
+    /** Some sozinha: data/hora que já passou há mais de 1h, ou sem data e com mais de 5 dias. */
+    internal fun expired(s: Suggestion, now: LocalDateTime = LocalDateTime.now(), nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (s.date != null) {
+            if (s.date.isBefore(now.toLocalDate())) return true
+            if (s.time != null) return LocalDateTime.of(s.date, s.time).isBefore(now.minusHours(1))
+            return false
+        }
+        return nowMillis - s.createdAt > 5 * 86_400_000L
     }
 
     @Synchronized

@@ -20,6 +20,7 @@ import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
 import com.trevisolli.agendawidget.MainActivity
 import com.trevisolli.agendawidget.R
+import com.trevisolli.agendawidget.data.AtomicJson
 import com.trevisolli.agendawidget.data.WeatherSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,29 +52,35 @@ object Places {
 
     @Synchronized
     fun places(context: Context): List<Place> = runCatching {
-        val arr = JSONArray(file(context, "places.json").readText())
+        val raw = AtomicJson.readText(file(context, "places.json")) ?: return emptyList()
+        val arr = JSONArray(raw)
         List(arr.length()) { arr.getJSONObject(it) }.map { Place(it.getString("name"), it.getDouble("lat"), it.getDouble("lon")) }
     }.getOrDefault(emptyList())
 
     @Synchronized
     fun reminders(context: Context): List<Reminder> = runCatching {
-        val arr = JSONArray(file(context, "place_reminders.json").readText())
+        val raw = AtomicJson.readText(file(context, "place_reminders.json")) ?: return emptyList()
+        val arr = JSONArray(raw)
         List(arr.length()) { arr.getJSONObject(it) }.map { Reminder(it.getString("id"), it.getString("place"), it.getString("text")) }
     }.getOrDefault(emptyList())
 
     @Synchronized
-    private fun savePlaces(context: Context, list: List<Place>) = file(context, "places.json").writeText(
+    private fun savePlaces(context: Context, list: List<Place>) = AtomicJson.writeText(
+        file(context, "places.json"),
         JSONArray().apply { list.forEach { put(JSONObject().put("name", it.name).put("lat", it.lat).put("lon", it.lon)) } }.toString(),
     )
 
     @Synchronized
-    private fun saveReminders(context: Context, list: List<Reminder>) = file(context, "place_reminders.json").writeText(
+    private fun saveReminders(context: Context, list: List<Reminder>) = AtomicJson.writeText(
+        file(context, "place_reminders.json"),
         JSONArray().apply { list.forEach { put(JSONObject().put("id", it.id).put("place", it.place).put("text", it.text)) } }.toString(),
     )
 
     fun find(context: Context, name: String): Place? {
-        val q = norm(name).removePrefix("o ").removePrefix("a ")
-        return places(context).firstOrNull { norm(it.name) == q } ?: places(context).firstOrNull { norm(it.name).contains(q) || q.contains(norm(it.name)) }
+        val q = norm(name).removePrefix("o ").removePrefix("a ").trim()
+        if (q.isBlank()) return null
+        return places(context).firstOrNull { norm(it.name) == q }
+            ?: places(context).firstOrNull { norm(it.name).contains(q) || q.contains(norm(it.name)) }
     }
 
     /** "Salvar este lugar como mercado": usa a posição atual. */
@@ -123,37 +130,42 @@ object Places {
     /** (Re)registra uma geofence por lugar que tem lembrete. Chamado ao mudar a lista, ao abrir o app e ao ligar o celular. */
     @SuppressLint("MissingPermission")
     fun register(context: Context) {
-        val client = LocationServices.getGeofencingClient(context)
-        client.removeGeofences(pendingIntent(context))
-        if (!hasFine(context) || !hasBackground(context)) return
-        val wanted = reminders(context).map { it.place }.toSet()
-        val fences = places(context).filter { it.name in wanted }.take(90).map { p ->
-            Geofence.Builder()
-                .setRequestId(p.name)
-                .setCircularRegion(p.lat, p.lon, RADIUS)
-                .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+        val app = context.applicationContext
+        val client = LocationServices.getGeofencingClient(app)
+        val pi = pendingIntent(app)
+        // Encadeia addGeofences após removeGeofences para evitar corrida que apaga as geofences recém-criadas.
+        client.removeGeofences(pi).addOnCompleteListener {
+            if (!hasFine(app) || !hasBackground(app)) return@addOnCompleteListener
+            val wanted = reminders(app).map { norm(it.place) }.toSet()
+            val fences = places(app).filter { norm(it.name) in wanted }.take(90).map { p ->
+                Geofence.Builder()
+                    .setRequestId(p.name)
+                    .setCircularRegion(p.lat, p.lon, RADIUS)
+                    .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                    .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+                    .build()
+            }
+            if (fences.isEmpty()) return@addOnCompleteListener
+            val request = GeofencingRequest.Builder()
+                .setInitialTrigger(0)
+                .addGeofences(fences)
                 .build()
+            runCatching { client.addGeofences(request, pi) }
         }
-        if (fences.isEmpty()) return
-        val request = GeofencingRequest.Builder()
-            .setInitialTrigger(0)
-            .addGeofences(fences)
-            .build()
-        runCatching { client.addGeofences(request, pendingIntent(context)) }
     }
 
     /** Ao chegar: avisa e apaga os lembretes daquele lugar (são de uma vez só). */
     fun arrived(context: Context, placeName: String) {
-        val due = reminders(context).filter { it.place == placeName }
-        if (due.isEmpty()) return
-        saveReminders(context, reminders(context) - due.toSet())
-        register(context)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
+        val target = norm(placeName)
+        val due = reminders(context).filter { norm(it.place) == target }
+        if (due.isEmpty()) return
+        saveReminders(context, reminders(context) - due.toSet())
+        register(context)
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Lembretes por lugar", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(

@@ -22,8 +22,9 @@ object Intake {
         val bills = Bills.scan(context, paymentContext.takeUnless { groupIgnored } ?: body, sender.ifBlank { origin }, receivedAt, sourceId, !groupIgnored)
         bills.fresh.forEach { Bills.notify(context, it) }
         // Se também houver horário/evento explícito (ex.: consulta marcada + valor), segue para sugerir o compromisso.
-        val parsedForEvent = RuleParser.parse(conversationContext ?: body, Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault()).toLocalDate())
-        val alsoHasAppointment = parsedForEvent.time != null && EVENT_HINT.containsMatchIn(body)
+        val textForEvent = conversationContext ?: body
+        val parsedForEvent = RuleParser.parse(textForEvent, Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault()).toLocalDate())
+        val alsoHasAppointment = parsedForEvent.time != null && EVENT_HINT.containsMatchIn(textForEvent)
         val reason = when {
             (bills.fresh.isNotEmpty() || bills.matched) && !alsoHasAppointment ->
                 if (bills.fresh.isNotEmpty()) "💸 conta guardada" else "conta já registrada ou paga"

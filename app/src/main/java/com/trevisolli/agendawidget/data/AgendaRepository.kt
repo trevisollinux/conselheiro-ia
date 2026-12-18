@@ -5,9 +5,12 @@ import com.trevisolli.agendawidget.smart.FailLog
 import com.trevisolli.agendawidget.smart.NotionScanner
 import com.trevisolli.agendawidget.smart.SuggestionStore
 import com.trevisolli.agendawidget.smart.Summary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -17,6 +20,18 @@ object AgendaRepository {
     fun load(context: Context): Snapshot =
         Snapshot.fromJson(AtomicJson.readText(cacheFile(context)))
 
+    fun save(context: Context, snapshot: Snapshot) {
+        AtomicJson.writeText(cacheFile(context), snapshot.toJson())
+    }
+
+    private inline fun <T> safeCall(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+
     /** Busca todas as fontes em paralelo; uma fonte com erro não derruba as outras. */
     suspend fun refresh(context: Context): Snapshot = withContext(Dispatchers.IO) {
         val settings = Settings(context)
@@ -25,19 +40,19 @@ object AgendaRepository {
         val errors = mutableListOf<String>()
 
         coroutineScope {
-            val calDeferred = async { runCatching { CalendarSource.fetch(context, days) } }
+            val calDeferred = async { safeCall { CalendarSource.fetch(context, days) } }
             val todoistToken = settings.todoistToken
             val todoistDeferred = if (todoistToken.isNotBlank()) {
-                async { runCatching { TodoistSource.fetch(todoistToken, days) } }
+                async { safeCall { TodoistSource.fetch(todoistToken, days) } }
             } else null
             val weatherDeferred = if (settings.city.isNotBlank()) {
-                async { runCatching { WeatherSource.refresh(context) } }
+                async { safeCall { WeatherSource.refresh(context) } }
             } else null
             val artDeferred = if (settings.widgetTheme == WidgetTheme.ART) {
-                async { runCatching { ArtSource.refreshIfDue(context) } }
+                async { safeCall { ArtSource.refreshIfDue(context) } }
             } else null
             val notionDeferred = if (settings.notionToken.isNotBlank()) {
-                async { runCatching { NotionScanner.scan(context) } }
+                async { safeCall { NotionScanner.scan(context) } }
             } else null
 
             calDeferred.await()
@@ -54,6 +69,7 @@ object AgendaRepository {
                 ?.onFailure { errors += "Notion: ${it.message?.take(120)}" }
         }
 
+        currentCoroutineContext().ensureActive()
         errors.forEach { FailLog.add(context, it.substringBefore(':'), it.substringAfter(": ")) }
         // Atrasadas primeiro; depois por data, com itens de dia inteiro antes dos com hora.
         items.sortWith(compareBy<AgendaItem>({ !it.overdue }, { it.startMillis }, { !it.dateOnly }, { it.title }))
@@ -65,7 +81,7 @@ object AgendaRepository {
             summary = summary,
             pendingSuggestions = SuggestionStore.all(context).size,
         )
-        AtomicJson.writeText(cacheFile(context), snapshot.toJson())
+        save(context, snapshot)
         snapshot
     }
 }

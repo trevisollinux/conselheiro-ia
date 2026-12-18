@@ -24,17 +24,34 @@ object AudioImport {
 
     /** (bytes, mime) prontos para o Gemini. Lança exceção com mensagem para a pessoa. */
     fun prepare(context: Context, uri: Uri, mimeHint: String?): Pair<ByteArray, String> {
+        val resolvedMime = mimeHint?.takeUnless { it.isBlank() || it == "audio/*" }
+            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
         val name = uri.lastPathSegment.orEmpty().lowercase()
-        val direct = DIRECT[mimeHint?.lowercase()] ?: EXT[name.substringAfterLast('.', "")]
+        val direct = DIRECT[resolvedMime?.lowercase()] ?: EXT[name.substringAfterLast('.', "")]
         val out = if (direct != null) {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("não consegui abrir o arquivo")
+            val bytes = context.contentResolver.openInputStream(uri)?.use { readBounded(it, MAX_BYTES) }
+                ?: error("não consegui abrir o arquivo")
             bytes to direct
         } else {
             toAdts(context, uri) to "audio/aac"
         }
-        check(out.first.size <= MAX_BYTES) { "a gravação é grande demais (${out.first.size / 1_048_576} MB; o limite é 18 MB, uns 60 min)" }
+        check(out.first.size <= MAX_BYTES) { "a gravação é grande demais (o limite é 18 MB, uns 60 min)" }
         check(out.first.size > 2_000) { "o arquivo está vazio" }
         return out
+    }
+
+    private fun readBounded(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(32 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            check(total <= maxBytes) { "a gravação é grande demais (o limite é 18 MB, uns 60 min)" }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     /** Tira o AAC de dentro do .m4a/.mp4/.3gp e põe cabeçalho ADTS em cada quadro (AAC "puro"). */
@@ -49,13 +66,17 @@ object AudioImport {
             val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             // Tipo do AAC: primeiros 5 bits do csd-0 (2 = AAC-LC, o mais comum).
-            val objectType = format.getByteBuffer("csd-0")?.let { (it.get(0).toInt() and 0xFF) shr 3 }?.takeIf { it in 1..4 } ?: 2
+            val objectType = format.getByteBuffer("csd-0")
+                ?.takeIf { it.limit() > 0 }
+                ?.let { (it.get(0).toInt() and 0xFF) shr 3 }
+                ?.takeIf { it in 1..4 } ?: 2
             val buffer = ByteBuffer.allocate(256 * 1024)
             val out = ByteArrayOutputStream()
             while (true) {
                 buffer.clear()
                 val size = ex.readSampleData(buffer, 0)
                 if (size < 0) break
+                check(size <= 8184) { "quadro de áudio AAC inválido" }
                 out.write(adtsHeader(size, objectType, rate, channels))
                 out.write(buffer.array(), buffer.arrayOffset(), size)
                 if (out.size() > MAX_BYTES) break

@@ -14,10 +14,14 @@
 -keep class javax.activation.** { *; }
 -keep class com.sun.mail.** { *; }
 -keep class com.sun.activation.** { *; }
+-keep class myjava.awt.** { *; }
+-keep class org.apache.harmony.** { *; }
 -dontwarn javax.activation.**
 -dontwarn com.sun.mail.**
 -dontwarn java.beans.**
 -dontwarn javax.security.sasl.**
+-dontwarn myjava.awt.**
+-dontwarn org.apache.harmony.**
 
 # Jetpack Glance (widgets e ActionCallbacks instanciados por reflexão)
 -keep class * implements androidx.glance.appwidget.action.ActionCallback { *; }

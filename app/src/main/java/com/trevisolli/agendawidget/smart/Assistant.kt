@@ -27,7 +27,8 @@ import java.util.Locale
  */
 /** Trabalho que não pode morrer junto com a tela (ex.: o gravador fechado no meio). */
 object Background {
-    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + handler)
 }
 
 object Assistant {
@@ -100,8 +101,12 @@ object Assistant {
         quickVoice: Boolean = false, allowPersonalActions: () -> Boolean = { true },
     ): ChatMessage = withContext(Dispatchers.IO) {
         val s = Settings(context)
+        if (!s.useAi || s.aiKey.isBlank() || s.aiProvider == AiProvider.CLAUDE) {
+            throw IllegalStateException("áudio precisa de Gemini ou ChatGPT configurado nas Configurações")
+        }
         if (s.aiProvider == AiProvider.OPENAI) {
-            val text = AiClient.transcribeOpenAi(s.keyFor(AiProvider.OPENAI), audio, "voz.m4a", mime)
+            val ext = VoiceQueue.extensionFor(mime)
+            val text = AiClient.transcribeOpenAi(s.keyFor(AiProvider.OPENAI), audio, "voz.$ext", mime)
             if (text.isBlank()) throw IllegalStateException("não ouvi nada")
             process(context, "🎤 $text", text, null, onFarewell = onFarewell, quickVoice = quickVoice, allowPersonalActions = allowPersonalActions)
         } else {
@@ -113,9 +118,14 @@ object Assistant {
     suspend fun handleMeeting(context: Context, audio: ByteArray, mime: String): ChatMessage = withContext(Dispatchers.IO) {
         try {
             summarizeMeeting(context, audio, mime)
-        } catch (e: Exception) {
+        } catch (e: java.io.IOException) {
             VoiceQueue.add(context, audio, mime, meeting = true)
             val answer = ChatMessage(fromUser = false, text = "⏳ Não deu para resumir agora: ${AiClient.friendly(e)}. Guardei a gravação e resumo assim que der.")
+            ChatStore.add(context, answer)
+            answer
+        } catch (e: Exception) {
+            FailLog.add(context, "Resumo de conversa", e)
+            val answer = ChatMessage(fromUser = false, text = "⚠️ Não deu para resumir: ${AiClient.friendly(e)}")
             ChatStore.add(context, answer)
             answer
         }
@@ -160,20 +170,23 @@ object Assistant {
             Bills.scan(context, combinedOcr, caption.ifBlank { "Foto na conversa" }, System.currentTimeMillis(), null, allowTextRequest = true)
         }
         val settings = Settings(context)
+        var alreadyShown = false
         if (settings.aiReady) {
             try {
+                alreadyShown = true
                 return@withContext process(context, shown, (caption + qrHint).trim(), null, jpeg)
             } catch (e: Exception) {
-                // segue para o modo automático abaixo
+                FailLog.add(context, "Imagem (IA)", e)
+                // segue para o modo automático abaixo sem duplicar a bolha do usuário
             }
         }
         if (combinedOcr.isBlank()) {
-            ChatStore.add(context, ChatMessage(fromUser = true, text = shown))
+            if (!alreadyShown) ChatStore.add(context, ChatMessage(fromUser = true, text = shown))
             val answer = ChatMessage(fromUser = false, text = "Não consegui ler texto nem QR Code nessa imagem. Tente uma foto mais nítida e de frente.")
             ChatStore.add(context, answer)
             return@withContext answer
         }
-        process(context, shown, combinedOcr, null)
+        process(context, if (alreadyShown) null else shown, combinedOcr, null)
     }
 
     /** Processa uma mensagem do usuário e devolve a resposta (já salva no histórico). */
@@ -196,7 +209,7 @@ object Assistant {
         val settings = Settings(context)
         val items = AgendaRepository.load(context).items
 
-        val plan = if (image != null) {
+        var plan = if (image != null) {
             // Sem fallback aqui: erro sobe para handleImage, que tenta as regras com o texto lido no aparelho.
             aiPlan(context, text.orEmpty(), items, history, image = image)
         } else if (meeting && audio != null) {
@@ -210,22 +223,30 @@ object Assistant {
             Plan(null, emptyList())
         } else if (settings.aiLightReady || settings.aiReady) {
             try {
-                val first = aiPlan(context, text, items, history, quickVoice = quickVoice)
-                val lookups = first.actions.filterIsInstance<Action.ReadEmail>()
-                if (lookups.isEmpty()) {
-                    first
-                } else {
-                    // 2º passo: a IA pediu o texto completo; busca e pergunta de novo já com ele.
-                    val found = lookups.take(2).joinToString("\n") { lookupMessages(context, it.query) }
-                    aiPlan(context, text, items, history, extra = found, quickVoice = quickVoice)
-                        .let { p -> p.copy(actions = p.actions.filterNot { it is Action.ReadEmail }) }
-                }
+                aiPlan(context, text, items, history, quickVoice = quickVoice)
             } catch (e: Exception) {
                 FailLog.add(context, "Conversa (IA)", e)
                 rulesPlanCtx(context, text, items).let { it.copy(reply = (it.reply ?: "") + "\n(IA indisponível, usei o modo automático)") }
             }
         } else {
             rulesPlanCtx(context, text, items)
+        }
+
+        // 2º passo de read_email funciona para texto, áudio e imagem; bloqueia mutações automáticas vindas do corpo do e-mail (prompt injection).
+        val lookups = plan.actions.filterIsInstance<Action.ReadEmail>()
+        if (lookups.isNotEmpty() && !meeting) {
+            val queryText = text?.takeIf { it.isNotBlank() } ?: plan.heard.orEmpty()
+            val found = lookups.take(2).joinToString("\n") { lookupMessages(context, it.query) }
+            val step2 = runCatching {
+                aiPlan(context, queryText, items, history, extra = found, quickVoice = quickVoice)
+            }.getOrNull()
+            if (step2 != null) {
+                val safeActions = step2.actions.filterNot {
+                    it is Action.ReadEmail || it is Action.Bill || it is Action.Remember ||
+                        it is Action.Forget || it is Action.Edit || it is Action.Complete
+                }
+                plan = step2.copy(actions = safeActions, heard = plan.heard ?: step2.heard)
+            }
         }
 
         if (onFarewell != null && plan.heard?.let(VoiceConversation::isFarewell) == true) {
@@ -477,18 +498,22 @@ object Assistant {
     private fun findDeletable(items: List<AgendaItem>, title: String, date: LocalDate?, task: Boolean): AgendaItem? {
         if (task) return findTask(items, title)
         val q = norm(title)
+        if (q.isBlank()) return null
         val zone = ZoneId.systemDefault()
-        val events = items.filter { it.moveKey?.startsWith("E:") == true }
+        val events = items.filter { it.moveKey?.startsWith("E:") == true && norm(it.title).isNotBlank() }
         val byTitle = events.filter { norm(it.title) == q }.ifEmpty {
             events.filter { norm(it.title).contains(q) || q.contains(norm(it.title)) }
         }
-        if (date != null) byTitle.firstOrNull { Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() == date }?.let { return it }
+        if (date != null) {
+            return byTitle.firstOrNull { Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() == date }
+        }
         return byTitle.minByOrNull { it.startMillis }
     }
 
     private fun findTask(items: List<AgendaItem>, title: String): AgendaItem? {
         val q = norm(title)
-        val tasks = items.filter { it.taskId != null }
+        if (q.isBlank()) return null
+        val tasks = items.filter { it.taskId != null && norm(it.title).isNotBlank() }
         return tasks.firstOrNull { norm(it.title) == q }
             ?: tasks.firstOrNull { norm(it.title).contains(q) || q.contains(norm(it.title)) }
             ?: tasks.maxByOrNull { t -> q.split(" ").count { w -> w.length > 2 && norm(t.title).contains(w) } }
@@ -536,20 +561,23 @@ object Assistant {
     )
 
     private val REMEMBER = Regex("^(lembra|lembre|anota|anote|guarda|guarde|grava|memoriza)\\s+que\\s+(.+)$", RegexOption.IGNORE_CASE)
-    private val FORGET = Regex("^(esquece|esqueça|apaga|apague)\\s+(a |o |da |do )?(.+)$", RegexOption.IGNORE_CASE)
+    // Restrito a "esquece/esqueça" para não apagar fatos da memória quando a pessoa diz "apaga o dentista".
+    private val FORGET = Regex("^(esquece|esqueça|esquecer)\\s+(a |o |da |do |que )?(.+)$", RegexOption.IGNORE_CASE)
 
     /** Mensagem, ligação, rota, rastreio, lugares e memória sem IA. */
+    internal fun rulesActionsForTest(text: String): String? = rulesActions(text)?.actions?.firstOrNull()?.toString()
+
     private fun rulesActions(text: String): Plan? {
         val t = text.trim().trimEnd('.', '!')
         REMEMBER.find(t)?.let { return Plan(null, listOf(Action.Remember(it.groupValues[2]))) }
-        FORGET.find(t)?.takeIf { !t.contains("tarefa", true) }?.let { return Plan(null, listOf(Action.Forget(it.groupValues[3]))) }
+        FORGET.find(t)?.let { return Plan(null, listOf(Action.Forget(it.groupValues[3]))) }
         SAVE_PLACE.find(t)?.let { return Plan(null, listOf(Action.SavePlace(it.groupValues[5]))) }
         REMIND_AT.find(t)?.let { m ->
             return Plan(null, listOf(Action.RemindAt(m.groupValues[4], m.groupValues[8].replaceFirstChar { c -> c.uppercase() })))
         }
         Parcels.find(t).takeIf { it.isNotEmpty() }?.let { codes -> return Plan(null, codes.map { Action.Track(it) }) }
         CALL.find(t)?.let { return Plan(null, listOf(Action.Call(it.groupValues[3]))) }
-        ROUTE.find(t)?.let { return Plan(null, listOf(Action.Route(it.groupValues[5]))) }
+        ROUTE.find(t)?.let { return Plan(null, listOf(Action.Route(it.groupValues[4]))) }
         MESSAGE.find(t)?.let { m ->
             val g = m.groupValues
             val (to, msg) = if (g[5].isNotBlank()) g[5] to g[8] else g[11] to g[12]
@@ -571,21 +599,26 @@ object Assistant {
         return Plan("Lista criada!", listOf(Action.Task(name, null, null, subtasks = itens.take(40))))
     }
 
-    /** Sem IA, pergunta sobre algo guardado na memória responde pela memória. */
+    /** Sem IA, pergunta sobre algo guardado na memória responde pela memória (exceto perguntas de agenda/data). */
     private fun rulesPlanCtx(context: Context, text: String, items: List<AgendaItem>): Plan {
-        if (ASK.containsMatchIn(norm(text))) Memory.search(context, text)?.let { return Plan("🧠 ${it.text}", emptyList()) }
+        val n = norm(text)
+        if (ASK.containsMatchIn(n) && RuleParser.parse(text).date == null) {
+            Memory.search(context, text)?.let { return Plan("🧠 ${it.text}", emptyList()) }
+        }
         return rulesPlan(text, items)
     }
 
     private fun rulesPlan(text: String, items: List<AgendaItem>): Plan {
-        rulesActions(text)?.let { return it }
-        rulesList(text)?.let { return it }
-        rulesLines(text)?.let { return it }
-        val n = norm(text)
-        if (ASK.containsMatchIn(n)) return Plan(answerQuestion(text, items), emptyList())
+        val trimmed = text.trim()
+        rulesActions(trimmed)?.let { return it }
+        rulesList(trimmed)?.let { return it }
+        rulesLines(trimmed)?.let { return it }
+        val n = norm(trimmed)
+        if (ASK.containsMatchIn(n)) return Plan(answerQuestion(trimmed, items), emptyList())
 
         COMPLETE.find(n)?.let { m ->
-            val what = text.substring(m.range.last + 1).trim().trimEnd('.', '!')
+            val start = minOf(m.range.last + 1, trimmed.length)
+            val what = trimmed.substring(start).trim().trimEnd('.', '!')
             if (what.isNotBlank()) return Plan(null, listOf(Action.Complete(what)))
         }
 
@@ -722,6 +755,7 @@ object Assistant {
             }
             if (includeInbox) {
                 val inboxBlock = InboxStore.promptBlock(InboxStore.recent(context, hours = 24))
+                    .replace("</mensagens_referencia>", "")
                 if (inboxBlock.isNotBlank()) {
                     append("<mensagens_referencia>\n").append(inboxBlock).append("</mensagens_referencia>\n")
                 }
@@ -732,7 +766,7 @@ object Assistant {
             if (extra != null) {
                 append("<resultado_busca_referencia>\n")
                 append("Texto completo pedido por você (responda com base nele, sem pedir read_email de novo):\n")
-                append(extra).append("\n</resultado_busca_referencia>\n")
+                append(extra.replace("</resultado_busca_referencia>", "")).append("\n</resultado_busca_referencia>\n")
             }
             if (recentHistory.isNotEmpty()) {
                 append("Conversa recente:\n")
@@ -800,95 +834,101 @@ object Assistant {
         val json = AiClient.extractJson(raw) ?: return Plan(raw.take(400), emptyList())
         val actions = mutableListOf<Action>()
         val arr = json.optJSONArray("actions") ?: JSONArray()
+        fun org.json.JSONObject.optStr(key: String): String = if (isNull(key)) "" else optString(key, "")
         for (i in 0 until arr.length()) {
             val a = arr.optJSONObject(i) ?: continue
-            when (a.optString("type")) {
+            when (a.optStr("type")) {
                 "send_message" -> {
-                    val to = a.optString("to").trim()
-                    val msg = a.optString("text").trim()
-                    if (to.isNotBlank() && msg.isNotBlank()) actions += Action.Message(to, msg, a.optString("app").ifBlank { "whatsapp" })
+                    val to = a.optStr("to").trim()
+                    val msg = a.optStr("text").trim()
+                    if (to.isNotBlank() && msg.isNotBlank()) actions += Action.Message(to, msg, a.optStr("app").ifBlank { "whatsapp" })
                     continue
                 }
                 "call" -> {
-                    a.optString("to").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Call(it) }
+                    a.optStr("to").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Call(it) }
                     continue
                 }
                 "route" -> {
-                    a.optString("place").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Route(it) }
+                    a.optStr("place").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Route(it) }
                     continue
                 }
                 "track" -> {
-                    Parcels.find(a.optString("code")).forEach { actions += Action.Track(it) }
+                    Parcels.find(a.optStr("code")).forEach { actions += Action.Track(it) }
                     continue
                 }
                 "remember" -> {
-                    a.optString("fact").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Remember(it) }
+                    a.optStr("fact").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Remember(it) }
                     continue
                 }
                 "forget" -> {
-                    a.optString("about").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Forget(it) }
+                    a.optStr("about").trim().takeIf { it.isNotBlank() }?.let { actions += Action.Forget(it) }
                     continue
                 }
                 "reply" -> {
-                    val to = a.optString("to").trim()
-                    val msg = a.optString("text").trim()
+                    val to = a.optStr("to").trim()
+                    val msg = a.optStr("text").trim()
                     if (to.isNotBlank() && msg.isNotBlank()) actions += Action.Reply(to, msg)
                     continue
                 }
                 "bill" -> {
-                    val due = a.optString("due").takeIf { !a.isNull("due") && it.length == 10 }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    val due = a.optStr("due").takeIf { it.length == 10 }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    val rawCode = a.optStr("code").replace(Regex("[\\r\\n]+"), "").trim()
+                    // Preserva espaços internos do Pix Copia e Cola (EMV); remove espaços apenas em linha digitável de boleto.
+                    val cleanCode = if (rawCode.startsWith("000201")) rawCode else rawCode.filter { !it.isWhitespace() }
                     actions += Action.Bill(
-                        a.optString("payee").ifBlank { "conta" }, a.optString("value").takeIf { !a.isNull("value") && it.isNotBlank() },
-                        due, a.optString("code").filter { !it.isWhitespace() }.takeIf { !a.isNull("code") && it.length >= 20 },
+                        a.optStr("payee").ifBlank { "conta" },
+                        a.optStr("value").takeIf { it.isNotBlank() },
+                        due,
+                        cleanCode.takeIf { it.length >= 20 },
                     )
                     continue
                 }
                 "read_email" -> {
-                    a.optString("query").trim().takeIf { it.isNotBlank() }?.let { actions += Action.ReadEmail(it) }
+                    a.optStr("query").trim().takeIf { it.isNotBlank() }?.let { actions += Action.ReadEmail(it) }
                     continue
                 }
                 "remind_at_place" -> {
-                    val place = a.optString("place").trim()
-                    val txt = a.optString("text").trim()
+                    val place = a.optStr("place").trim()
+                    val txt = a.optStr("text").trim()
                     if (place.isNotBlank() && txt.isNotBlank()) actions += Action.RemindAt(place, txt)
                     continue
                 }
                 "save_place" -> {
-                    a.optString("name").trim().takeIf { it.isNotBlank() }?.let { actions += Action.SavePlace(it) }
+                    a.optStr("name").trim().takeIf { it.isNotBlank() }?.let { actions += Action.SavePlace(it) }
                     continue
                 }
             }
-            val title = a.optString("title").trim()
+            val title = a.optStr("title").trim()
             if (title.isBlank()) continue
-            val date = a.optString("date").takeIf { !a.isNull("date") && it.length == 10 }
+            val date = a.optStr("date").takeIf { it.length == 10 }
                 ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-            val time = a.optString("time").takeIf { !a.isNull("time") && it.length >= 4 }
+            val time = a.optStr("time").takeIf { it.length >= 4 }
                 ?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
-            when (a.optString("type")) {
+            when (a.optStr("type")) {
                 "create_event" -> actions += Action.Event(title, date ?: today, time, a.optInt("duration_min", 60).coerceIn(5, 1440))
                 "create_task" -> actions += Action.Task(
                     title, date, time,
-                    a.optString("repeat").takeIf { !a.isNull("repeat") && it.startsWith("every", ignoreCase = true) },
-                    a.optJSONArray("subtasks")?.let { arr ->
-                        List(arr.length()) { arr.optString(it).trim() }.filter { it.isNotBlank() }.take(40)
+                    a.optStr("repeat").takeIf { it.startsWith("every", ignoreCase = true) },
+                    a.optJSONArray("subtasks")?.let { sub ->
+                        List(sub.length()) { if (sub.isNull(it)) "" else sub.optString(it).trim() }.filter { it.isNotBlank() }.take(40)
                     }.orEmpty(),
                 )
                 "complete_task" -> actions += Action.Complete(title)
                 "delete_event" -> actions += Action.Delete(title, date, false)
                 "delete_task" -> actions += Action.Delete(title, null, true)
                 "edit_event", "edit_task" -> {
-                    val newDate = a.optString("new_date").takeIf { !a.isNull("new_date") && it.length == 10 }
+                    val newDate = a.optStr("new_date").takeIf { it.length == 10 }
                         ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                    val newTime = a.optString("new_time").takeIf { !a.isNull("new_time") && it.length >= 4 }
+                    val newTime = a.optStr("new_time").takeIf { it.length >= 4 }
                         ?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
-                    val newTitle = a.optString("new_title").takeIf { !a.isNull("new_title") && it.isNotBlank() }?.trim()
+                    val newTitle = a.optStr("new_title").takeIf { it.isNotBlank() }?.trim()
                     val minutes = a.optInt("duration_min", 0).takeIf { it in 5..1440 }
                     if (newDate != null || newTime != null || newTitle != null || minutes != null) {
-                        actions += Action.Edit(title, date, a.optString("type") == "edit_task", newTitle, newDate, newTime, minutes)
+                        actions += Action.Edit(title, date, a.optStr("type") == "edit_task", newTitle, newDate, newTime, minutes)
                     }
                 }
             }
         }
-        return Plan(json.optString("reply").ifBlank { null }, actions, json.optString("heard").takeIf { !json.isNull("heard") && it.isNotBlank() })
+        return Plan(json.optStr("reply").ifBlank { null }, actions, json.optStr("heard").takeIf { it.isNotBlank() })
     }
 }

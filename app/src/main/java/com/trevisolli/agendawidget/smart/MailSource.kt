@@ -30,6 +30,10 @@ object MailSource {
 
     private val accountLock = Any()
     private val pollLock = ReentrantLock()
+    private val repollRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private const val MAX_PART_TEXT_BYTES = 512 * 1024
+    private const val MAX_MIME_DEPTH = 8
+    private val STRIP_NON_TEXT_HTML = Regex("(?is)<(style|script|head)\\b[^>]*>.*?</\\1>")
 
     fun save(context: Context, address: String, password: String) {
         synchronized(accountLock) {
@@ -73,8 +77,11 @@ object MailSource {
     private fun open(address: String, password: String): Pair<javax.mail.Store, IMAPFolder> {
         val props = Properties().apply {
             put("mail.store.protocol", "imaps")
+            put("mail.imaps.ssl.checkserveridentity", "true")
+            put("mail.imap.ssl.checkserveridentity", "true")
             put("mail.imaps.connectiontimeout", "15000")
             put("mail.imaps.timeout", "30000")
+            put("mail.imaps.writetimeout", "30000")
         }
         val store = Session.getInstance(props).getStore("imaps")
         try {
@@ -90,10 +97,14 @@ object MailSource {
 
     /** Testa o login; devolve null se deu certo, ou a mensagem de erro. */
     fun test(address: String, password: String): String? = runCatching {
-        val (store, inbox) = open(address.trim(), password.replace(" ", ""))
-        inbox.close(false)
-        store.close()
-        null
+        val cleanPass = if (host(address.trim()) == "imap.gmail.com") password.replace(" ", "") else password
+        val (store, inbox) = open(address.trim(), cleanPass)
+        try {
+            null
+        } finally {
+            runCatching { inbox.close(false) }
+            runCatching { store.close() }
+        }
     }.getOrElse { e ->
         val m = e.message.orEmpty()
         if ("AUTHENTICATIONFAILED" in m || "Invalid credentials" in m) "e-mail ou senha de app incorretos" else m.take(120)
@@ -191,15 +202,31 @@ object MailSource {
         }
     }
 
-    /** Retorna null quando outra leitura está em andamento. Só confirma o UID após a triagem. */
+    /** Retorna null quando outra leitura está em andamento (marcando nova rodada ao terminar). Só confirma o UID após a triagem. */
     fun poll(context: Context): Int? {
-        if (!pollLock.tryLock()) return null
+        if (!pollLock.tryLock()) {
+            repollRequested.set(true)
+            return null
+        }
         try {
-            return pollInbox(context)
+            var total = 0
+            do {
+                repollRequested.set(false)
+                total += pollInbox(context)
+            } while (repollRequested.get() && !Thread.currentThread().isInterrupted)
+            return total
         } finally {
             pollLock.unlock()
         }
     }
+
+    private fun isTransportFailure(e: Throwable): Boolean =
+        e is javax.mail.FolderClosedException ||
+            e is javax.mail.StoreClosedException ||
+            e is java.net.SocketException ||
+            e is java.net.SocketTimeoutException ||
+            e is java.net.UnknownHostException ||
+            e is javax.net.ssl.SSLException
 
     private fun pollInbox(context: Context): Int {
         val p = prefs(context)
@@ -216,7 +243,14 @@ object MailSource {
                 var last = p.getLong("mail_uid", 0).takeIf { savedValidity == 0L || savedValidity == uidValidity } ?: 0L
                 val since = System.currentTimeMillis() - 24 * 3_600_000L
                 val initial = last == 0L
-                val initialHighWater = if (initial) inbox.uidNext - 1 else last
+                val initialHighWater = if (initial) {
+                    val next = inbox.uidNext
+                    when {
+                        next > 1L -> next - 1L
+                        inbox.messageCount > 0 -> runCatching { inbox.getUID(inbox.getMessage(inbox.messageCount)) }.getOrDefault(0L)
+                        else -> 0L
+                    }
+                } else last
                 val pending = if (initial) {
                     inbox.search(ReceivedDateTerm(ComparisonTerm.GE, Date(since)))
                 } else {
@@ -226,6 +260,7 @@ object MailSource {
                 val profile = FetchProfile().apply {
                     add(UIDFolder.FetchProfileItem.UID)
                     add(FetchProfile.Item.ENVELOPE)
+                    add(IMAPFolder.FetchProfileItem.INTERNALDATE)
                 }
                 // IMAP retorna a ordem da caixa. Faz lotes pequenos sem pular os primeiros.
                 for (batch in pending.filterNotNull().sortedBy { it.messageNumber }.chunked(25)) {
@@ -237,22 +272,30 @@ object MailSource {
                         if (uid <= last) continue
                         val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
                         if (!initial || receivedAt >= since) {
-                            val sender = (message.from?.firstOrNull() as? InternetAddress)?.let {
-                                it.personal ?: it.address
-                            }.orEmpty()
-                            val msgText = text(message)
-                            val pdfText = pdfAttachmentsText(context, message, message.subject.orEmpty(), msgText)
-                            val body = listOf(message.subject.orEmpty(), msgText, pdfText)
-                                .filter { it.isNotBlank() }
-                                .joinToString("\n")
-                                .trim()
-                                .take(16_000)
-                            val sourceId = "imap:" + java.util.UUID.nameUUIDFromBytes("$account:$uidValidity:$uid".toByteArray())
-                            if (!stillConnected()) return processed
-                            if (body.isNotBlank()) {
-                                Intake.process(context, origin(account), sender, body, isEmail = true, sourceId = sourceId, receivedAt = receivedAt)
-                            } else {
-                                NotifLog.add(context, origin(account), "", "e-mail sem texto legível")
+                            try {
+                                val sender = (message.from?.firstOrNull() as? InternetAddress)?.let {
+                                    it.personal ?: it.address
+                                }.orEmpty()
+                                val subject = message.subject.orEmpty().trim()
+                                val msgText = text(message).trim()
+                                val pdfText = pdfAttachmentsText(context, message, subject, msgText).trim()
+                                // Reserva espaço garantido para o texto/QR do PDF (nunca deixar HTML longo cortar o BolePix).
+                                val body = listOf(subject.take(500), pdfText.take(6_000), msgText.take(10_000))
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n")
+                                    .trim()
+                                val sourceId = "imap:" + java.util.UUID.nameUUIDFromBytes("$account:$uidValidity:$uid".toByteArray())
+                                if (!stillConnected()) return processed
+                                if (body.isNotBlank()) {
+                                    Intake.process(context, origin(account), sender, body, isEmail = true, sourceId = sourceId, receivedAt = receivedAt)
+                                } else {
+                                    NotifLog.add(context, origin(account), "", "e-mail sem texto legível")
+                                }
+                            } catch (e: Exception) {
+                                if (Thread.currentThread().isInterrupted || isTransportFailure(e)) throw e
+                                // Erro de MIME/charset num único e-mail não pode travar mail_uid e congelar os próximos.
+                                FailLog.add(context, "E-mail (mensagem)", friendly(e))
+                                NotifLog.add(context, origin(account), "", "e-mail ignorado por erro de leitura")
                             }
                             processed++
                         }
@@ -288,39 +331,72 @@ object MailSource {
         }
     }
 
+    private fun readPartTextBounded(part: Part): String {
+        val charsetName = runCatching {
+            val ct = part.contentType.orEmpty()
+            Regex("charset\\s*=\\s*\"?([^;\"\\s]+)\"?", RegexOption.IGNORE_CASE)
+                .find(ct)?.groupValues?.get(1)
+        }.getOrNull()
+        val charset = runCatching {
+            if (charsetName.isNullOrBlank()) Charsets.UTF_8 else java.nio.charset.Charset.forName(charsetName)
+        }.getOrDefault(Charsets.UTF_8)
+        return runCatching {
+            part.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (total < MAX_PART_TEXT_BYTES) {
+                    val n = input.read(buf, 0, minOf(buf.size, MAX_PART_TEXT_BYTES - total))
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                }
+                String(out.toByteArray(), charset)
+            }
+        }.getOrElse { runCatching { part.content as? String }.getOrNull().orEmpty() }
+    }
+
     /** Alternativas MIME representam o mesmo conteúdo; partes mistas podem conter textos diferentes. */
-    private fun text(part: Part): String {
-        if (part.disposition.equals(Part.ATTACHMENT, ignoreCase = true) || part.fileName != null) return ""
-        return when {
-            part.isMimeType("text/plain") -> part.content as? String ?: ""
-            part.isMimeType("text/html") -> {
-                val rawHtml = part.content as? String ?: ""
-                val cleanedHtml = rawHtml.replace(Regex("(?is)<blockquote[^>]*>(.*?)</blockquote>")) { m ->
-                    val inner = m.groupValues[1]
-                    // Preserva encaminhamentos que contenham boleto ou código Pix.
-                    if ("000201" in inner || "br.gov.bcb.pix" in inner.lowercase() ||
-                        BillDetails.findBoletos(Html.fromHtml(inner, Html.FROM_HTML_MODE_LEGACY).toString()).isNotEmpty()
-                    ) inner else ""
+    private fun text(part: Part, depth: Int = 0): String {
+        if (depth > MAX_MIME_DEPTH) return ""
+        val isAttachment = runCatching {
+            part.disposition.equals(Part.ATTACHMENT, ignoreCase = true) || part.fileName != null
+        }.getOrDefault(false)
+        if (isAttachment) return ""
+        return runCatching {
+            when {
+                part.isMimeType("text/plain") -> readPartTextBounded(part)
+                part.isMimeType("text/html") -> {
+                    val rawHtml = STRIP_NON_TEXT_HTML.replace(readPartTextBounded(part), " ")
+                    val cleanedHtml = rawHtml.replace(Regex("(?is)<blockquote[^>]*>(.*?)</blockquote>")) { m ->
+                        val inner = m.groupValues[1]
+                        // Preserva encaminhamentos que contenham boleto ou código Pix.
+                        if ("000201" in inner || "br.gov.bcb.pix" in inner.lowercase() ||
+                            BillDetails.findBoletos(Html.fromHtml(inner, Html.FROM_HTML_MODE_LEGACY).toString()).isNotEmpty()
+                        ) inner else ""
+                    }
+                    Html.fromHtml(cleanedHtml, Html.FROM_HTML_MODE_LEGACY).toString()
                 }
-                Html.fromHtml(cleanedHtml, Html.FROM_HTML_MODE_LEGACY).toString()
-            }
-            part.isMimeType("multipart/*") -> {
-                val multipart = part.content as Multipart
-                val parts = (0 until multipart.count).map { multipart.getBodyPart(it) }
-                if (part.isMimeType("multipart/alternative")) {
-                    (parts.filter { it.isMimeType("text/plain") } + parts.filterNot { it.isMimeType("text/plain") })
-                        .firstNotNullOfOrNull { text(it).takeIf(String::isNotBlank) }.orEmpty()
-                } else {
-                    parts.map(::text).filter(String::isNotBlank).joinToString("\n")
+                part.isMimeType("message/rfc822") -> (part.content as? Part)?.let { text(it, depth + 1) }.orEmpty()
+                part.isMimeType("multipart/*") -> {
+                    val multipart = part.content as? Multipart ?: return@runCatching ""
+                    val parts = (0 until multipart.count).mapNotNull { runCatching { multipart.getBodyPart(it) }.getOrNull() }
+                    if (part.isMimeType("multipart/alternative")) {
+                        (parts.filter { runCatching { it.isMimeType("text/plain") }.getOrDefault(false) } +
+                            parts.filterNot { runCatching { it.isMimeType("text/plain") }.getOrDefault(false) })
+                            .firstNotNullOfOrNull { text(it, depth + 1).takeIf(String::isNotBlank) }.orEmpty()
+                    } else {
+                        parts.map { text(it, depth + 1) }.filter(String::isNotBlank).joinToString("\n")
+                    }
                 }
+                else -> ""
             }
-            else -> ""
-        }
+        }.getOrDefault("")
     }
 
     /** Lê até 2 anexos PDF pequenos para extrair boletos e QR Codes Pix (BolePix) que vêm fora do corpo do e-mail. */
     private fun pdfAttachmentsText(context: Context, part: Part, subject: String, bodyText: String): String {
-        if (BillDetails.isIncomingSaleOrCredit("$subject\n$bodyText")) return ""
+        if (BillDetails.isSellerOrIncomingOnly("$subject\n$bodyText")) return ""
         val pdfParts = mutableListOf<Part>()
         collectPdfParts(part, pdfParts)
         if (pdfParts.isEmpty()) return ""
@@ -345,19 +421,32 @@ object MailSource {
         }.joinToString("\n")
     }
 
-    private fun collectPdfParts(part: Part, out: MutableList<Part>) {
-        if (out.size >= 2) return
-        val name = part.fileName?.lowercase().orEmpty()
-        if (part.isMimeType("application/pdf") || name.endsWith(".pdf") ||
-            (part.isMimeType("application/octet-stream") && name.endsWith(".pdf"))
-        ) {
+    private fun decodedFileName(part: Part): String = runCatching {
+        val raw = part.fileName ?: return@runCatching ""
+        runCatching { javax.mail.internet.MimeUtility.decodeText(raw) }.getOrDefault(raw).lowercase()
+    }.getOrDefault("")
+
+    private fun collectPdfParts(part: Part, out: MutableList<Part>, depth: Int = 0) {
+        if (out.size >= 2 || depth > MAX_MIME_DEPTH) return
+        val name = decodedFileName(part)
+        val isPdf = runCatching {
+            part.isMimeType("application/pdf") || name.endsWith(".pdf") ||
+                (part.isMimeType("application/octet-stream") && name.endsWith(".pdf"))
+        }.getOrDefault(false)
+        if (isPdf) {
             out += part
             return
         }
-        if (part.isMimeType("multipart/*")) {
-            val mp = part.content as? Multipart ?: return
+        if (runCatching { part.isMimeType("message/rfc822") }.getOrDefault(false)) {
+            val nested = runCatching { part.content as? Part }.getOrNull() ?: return
+            collectPdfParts(nested, out, depth + 1)
+            return
+        }
+        if (runCatching { part.isMimeType("multipart/*") }.getOrDefault(false)) {
+            val mp = runCatching { part.content as? Multipart }.getOrNull() ?: return
             for (i in 0 until mp.count) {
-                collectPdfParts(mp.getBodyPart(i), out)
+                val child = runCatching { mp.getBodyPart(i) }.getOrNull() ?: continue
+                collectPdfParts(child, out, depth + 1)
                 if (out.size >= 2) break
             }
         }

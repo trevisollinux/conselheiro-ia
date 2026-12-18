@@ -150,7 +150,7 @@ class CompleteAction : ActionCallback {
         val current = AgendaRepository.load(context)
         if (ok) current.items.firstOrNull { it.taskId == id }?.let { Settings(context).logCompletion(it.title) }
         val next = if (ok) {
-            current.copy(items = current.items.filterNot { it.taskId == id })
+            current.copy(items = current.items.filterNot { it.taskId == id }).also { AgendaRepository.save(context, it) }
         } else {
             current.copy(errors = current.errors + "Todoist: não consegui concluir a tarefa")
         }
@@ -172,6 +172,7 @@ class MoveAction : ActionCallback {
         val next = if (result.isSuccess) {
             val moved = com.trevisolli.agendawidget.data.Mover.shifted(item, to)
             current.copy(items = (current.items - item + moved).sortedBy { it.startMillis })
+                .also { AgendaRepository.save(context, it) }
         } else {
             current.copy(errors = current.errors + "Mover: ${result.exceptionOrNull()?.message?.take(80)}")
         }
@@ -196,11 +197,15 @@ private fun Content(snapshot: Snapshot) {
     val size = LocalSize.current
     val settings = Settings(context)
     Box(modifier = GlanceModifier.fillMaxSize().cornerRadius(24.dp)) {
-        // Fundo do tema escolhido; a paisagem muda a cada atualização (semente = meia hora corrente).
+        // Fundo do tema escolhido; limita lado máximo e total de pixels para evitar TransactionTooLargeException em widgets altos.
         val density = context.resources.displayMetrics.density
-        val scale = (720f / (size.width.value * density)).coerceAtMost(1f)
-        val w = (size.width.value * density * scale).toInt()
-        val h = (size.height.value * density * scale).toInt()
+        val rawW = (size.width.value * density).coerceAtLeast(1f)
+        val rawH = (size.height.value * density).coerceAtLeast(1f)
+        var scale = minOf(1f, 640f / maxOf(rawW, rawH))
+        val pixels = rawW * scale * rawH * scale
+        if (pixels > 250_000f) scale *= kotlin.math.sqrt(250_000f / pixels)
+        val w = (rawW * scale).toInt().coerceAtLeast(1)
+        val h = (rawH * scale).toInt().coerceAtLeast(1)
         val art = Backgrounds.render(context, w, h, java.time.LocalTime.now().hour, 24 * density * scale)
         Image(
             provider = ImageProvider(art.bitmap),

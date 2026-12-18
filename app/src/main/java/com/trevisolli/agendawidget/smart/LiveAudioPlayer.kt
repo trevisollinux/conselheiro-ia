@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal class LiveAudioPlayer {
     private data class Chunk(val epoch: Int, val pcm: ByteArray)
-    private val queue = Channel<Chunk>(96)
+    // Limite por bytes (~3 MB ≈ 60s de PCM 24kHz) em vez de 96 chunks fixos, pois o Gemini Live transmite bem mais rápido que 1x.
+    private val queue = Channel<Chunk>(Channel.UNLIMITED)
+    private val queuedBytes = AtomicInteger()
     private val generation = AtomicInteger()
     private val playingUntil = AtomicLong()
 
@@ -20,15 +22,26 @@ internal class LiveAudioPlayer {
 
     fun enqueue(bytes: ByteArray) {
         if (bytes.isEmpty() || bytes.size % 2 != 0 || bytes.size > 192_000) throw IOException("Trecho do Gemini Live inválido")
+        val nextBytes = queuedBytes.addAndGet(bytes.size)
+        if (nextBytes > MAX_QUEUED_BYTES) {
+            queuedBytes.addAndGet(-bytes.size)
+            throw IOException("O áudio chegou antes que o aparelho pudesse tocar")
+        }
         val epoch = generation.get()
         playingUntil.updateAndGet { maxOf(it, SystemClock.elapsedRealtime()) + (bytes.size / 48L).coerceAtLeast(1) }
-        if (!queue.trySend(Chunk(epoch, bytes)).isSuccess) throw IOException("O áudio chegou antes que o aparelho pudesse tocar")
+        if (!queue.trySend(Chunk(epoch, bytes)).isSuccess) {
+            queuedBytes.addAndGet(-bytes.size)
+            throw IOException("O áudio chegou antes que o aparelho pudesse tocar")
+        }
     }
 
     fun interrupt() {
         generation.incrementAndGet()
         playingUntil.set(0)
-        while (queue.tryReceive().isSuccess) Unit
+        while (true) {
+            val dropped = queue.tryReceive().getOrNull() ?: break
+            queuedBytes.addAndGet(-dropped.pcm.size)
+        }
     }
 
     fun close() = queue.close()
@@ -56,6 +69,7 @@ internal class LiveAudioPlayer {
                     delay(15)
                     continue
                 }
+                queuedBytes.addAndGet(-chunk.pcm.size)
                 if (chunk.epoch != playedEpoch) continue
                 if (!started) track.play()
                 var offset = 0
@@ -73,5 +87,9 @@ internal class LiveAudioPlayer {
         } finally {
             track.release()
         }
+    }
+
+    private companion object {
+        const val MAX_QUEUED_BYTES = 3 * 1024 * 1024
     }
 }

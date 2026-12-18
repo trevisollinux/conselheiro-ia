@@ -88,12 +88,14 @@ object Brain {
         val today = LocalDate.now()
         if (date != null && date.isBefore(today)) return null
         if ((date == null || date == today) && time != null && time.isBefore(LocalTime.now())) return null
+        val titleRaw = if (json.isNull("title")) "" else json.optString("title", "")
+        val kindRaw = if (json.isNull("kind")) "" else json.optString("kind", "")
         return Suggestion(
-            title = json.optString("title").ifBlank { "Compromisso" }.take(60),
+            title = titleRaw.ifBlank { "Compromisso" }.take(60),
             date = date,
             time = time,
             durationMin = json.optInt("duration_min", 60).takeIf { it in 5..1440 } ?: 60,
-            kind = if (json.optString("kind") == "event" || time != null) Kind.EVENT else Kind.TASK,
+            kind = if (kindRaw == "event" || time != null) Kind.EVENT else Kind.TASK,
             origin = origin,
             text = text,
             reply = json.optString("reply").takeIf { !json.isNull("reply") && it.isNotBlank() }?.take(200),
@@ -120,6 +122,10 @@ object Brain {
     internal fun hasInviteSignal(text: String) = INVITE.containsMatchIn(text)
 
     private val IN_PERSON = Regex("\\b(?:buscar|levar|agendar|marcar)\\b", RegexOption.IGNORE_CASE)
+    private val EMAIL_COMMITMENT = Regex(
+        "\\b(?:consulta|exame|reuni[aã]o|agendamento|agendad[oa]|marcad[oa]|confirmad[oa]|reserva|check-?in|embarque|voo|entrevista|audi[eê]ncia|prazo|entrega|renovação|renova[cç][aã]o|cancelar assinatura|vence|vencimento)\\b",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun fromNotification(
         context: Context, text: String, origin: String, strict: Boolean = false,
@@ -139,12 +145,15 @@ object Brain {
             return null.also { why("pedido aguardando data ou horário") }
         }
         val s = Settings(context)
-        // Com IA ligada, qualquer mensagem pessoal não-grupo que tenha data/hora futura + convite/pedido ou sinal forte vai para o modelo leve decidir.
-        val candidateForAi = s.aiLightReady && (!strict && hasWhen && (RuleParser.isStrong(r) || request || invite || text.length in 12..320))
+        // Com IA ligada, mensagens pessoais e e-mails com data/hora futura + sinal de compromisso/convite/pedido
+        // passam pelo modelo leve decidir (evita descartar confirmações de consulta/voo/reunião por e-mail antes da IA).
+        val emailCandidate = strict && hasWhen && (r.hasKeyword || request || hasInviteSignal(text) || EMAIL_COMMITMENT.containsMatchIn(text))
+        val personalCandidate = !strict && hasWhen && (RuleParser.isStrong(r) || request || invite || text.length in 12..320)
+        val candidateForAi = s.aiLightReady && (personalCandidate || emailCandidate)
         if (!RuleParser.isStrong(r) && !request && !datedRequest && !candidateForAi) {
             return null.also { why("sem data/hora ou pedido direto") }
         }
-        if (strict && !r.hasKeyword && !request && !hasWhen) return null.also { why("e-mail sem compromisso ou pedido") }
+        if (strict && !r.hasKeyword && !request && !hasWhen && !emailCandidate) return null.also { why("e-mail sem compromisso ou pedido") }
         val today = LocalDate.now()
         val effectiveDate = r.date ?: receivedOn
         if (hasWhen && effectiveDate.isBefore(today)) {

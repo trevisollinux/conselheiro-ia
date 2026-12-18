@@ -14,7 +14,8 @@ import java.util.Locale
  */
 internal object BillDetails {
     private val ptBr = Locale("pt", "BR")
-    private val moneyFormat = DecimalFormat("#,##0.00", DecimalFormatSymbols(ptBr))
+    private val moneyFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.00", DecimalFormatSymbols(ptBr)) }
+    private fun formatMoney(value: BigDecimal): String = "R$ " + moneyFormat.get()!!.format(value)
 
     data class PixInfo(
         val payload: String,
@@ -33,21 +34,30 @@ internal object BillDetails {
         val due: LocalDate? = null,
     )
 
-    private val INCOMING_SALE_OR_CREDIT = Regex(
+    /** Vendas do usuário, repasses e Pix recebido — nunca devem virar conta a pagar mesmo que contenham código. */
+    private val SELLER_OR_INCOMING_ONLY = Regex(
         "\\b(?:" +
             "voc[eê] vendeu|nova venda|venda realizada|venda aprovada|venda confirmada|sua venda|detalhes da venda|resumo da venda|" +
             "comprou seu produto|comprou de voc[eê]|pagamento do comprador|aguardando pagamento do comprador|comprador escolheu|" +
             "dados do comprador|envie o produto|etiqueta de envio|prepare o pacote|" +
             "valor a receber|voc[eê] vai receber|voc[eê] receber[aá]|saldo a liberar|saldo liberado|saldo dispon[ií]vel para saque|" +
             "repasse agendado|repasse realizado|saque realizado|saque solicitado|" +
-            "pix recebido|voc[eê] recebeu um pix|transfer[eê]ncia recebida|pagamento que voc[eê] recebeu|" +
-            "reembolso aprovado|reembolso realizado|valor reembolsado|estorno realizado|valor estornado|cr[eé]dito na fatura|cashback recebido" +
+            "pix recebido|voc[eê] recebeu um pix|transfer[eê]ncia recebida|pagamento que voc[eê] recebeu" +
             ")\\b",
         RegexOption.IGNORE_CASE,
     )
 
+    private val REFUND_OR_CREDIT = Regex(
+        "\\b(?:reembolso aprovado|reembolso realizado|valor reembolsado|estorno realizado|valor estornado|cr[eé]dito na fatura|cashback recebido)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Detecta mensagens de venda/repasse/Pix recebido (onde quem paga é o comprador ou terceiros). */
+    fun isSellerOrIncomingOnly(text: String): Boolean = SELLER_OR_INCOMING_ONLY.containsMatchIn(text)
+
     /** Detecta e-mails/mensagens onde o usuário está RECEBENDO dinheiro (venda, repasse, estorno, Pix recebido). */
-    fun isIncomingSaleOrCredit(text: String): Boolean = INCOMING_SALE_OR_CREDIT.containsMatchIn(text)
+    fun isIncomingSaleOrCredit(text: String): Boolean =
+        SELLER_OR_INCOMING_ONLY.containsMatchIn(text) || REFUND_OR_CREDIT.containsMatchIn(text)
 
     /** Normaliza espaços especiais de HTML (&nbsp;) e hífens unicode antes de procurar linhas digitáveis. */
     fun cleanSpaces(text: String): String = text
@@ -104,9 +114,13 @@ internal object BillDetails {
         '9' to "Banco (Arrecadação)",
     )
 
+    private val NFE_MARKER = Regex(
+        "\\b(?:chave\\s+de\\s+acesso|nf-?e|nfc-?e|ct-?e|danfe|nota\\s+fiscal|protocolo\\s+de\\s+autoriza[cç][aã]o)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun findBoletos(rawText: String, today: LocalDate = LocalDate.now()): List<BoletoInfo> {
         val cleaned = cleanSpaces(rawText)
-        val hasContext = BOLETO_CONTEXT.containsMatchIn(cleaned)
         val results = LinkedHashMap<String, BoletoInfo>()
 
         for (match in BOLETO_CANDIDATE.findAll(cleaned)) {
@@ -114,20 +128,22 @@ internal object BillDetails {
             // Evita colar duas linhas de números independentes separadas por linha em branco.
             if (raw.contains("\n\n") || raw.contains("\r\n\r\n") || raw.count { it == '\n' } > 3) continue
             val digits = raw.filter { it.isDigit() }
-            val formatted = raw.any { it == '.' || it == '-' || it == ' ' }
             when (digits.length) {
                 47 -> {
-                    if (!formatted && !hasContext && !validBankLinha47(digits)) continue
+                    // Exige sempre os DVs FEBRABAN (3 campos mod-10 + DV geral mod-11) para não aceitar números aleatórios.
+                    if (!validBankLinha47(digits)) continue
                     val info = parseBankLinha47(digits, today)
                     results.putIfAbsent(info.code, info)
                 }
                 48 -> {
-                    if (digits[0] != '8' && !formatted && !hasContext) continue
+                    if (!validConcessionaria48(digits)) continue
                     val info = parseConcessionaria48(digits)
                     results.putIfAbsent(info.code, info)
                 }
                 44 -> {
-                    if (!hasContext && !validBarcode44(digits)) continue
+                    val before = cleaned.substring(maxOf(0, match.range.first - 60), match.range.first)
+                    if (NFE_MARKER.containsMatchIn(before)) continue
+                    if (!validBarcode44(digits)) continue
                     val info = parseBarcode44(digits, today)
                     results.putIfAbsent(info.code, info)
                 }
@@ -178,15 +194,38 @@ internal object BillDetails {
         return parseBankLinha47(linha47, today)
     }
 
-    internal fun validBankLinha47(d: String): Boolean =
-        d.length == 47 &&
-            mod10(d.substring(0, 9)) == d[9].digitToInt() &&
-            mod10(d.substring(10, 20)) == d[20].digitToInt() &&
-            mod10(d.substring(21, 31)) == d[31].digitToInt()
+    internal fun validBankLinha47(d: String): Boolean {
+        if (d.length != 47 || d[3] != '9') return false
+        if (mod10(d.substring(0, 9)) != d[9].digitToInt()) return false
+        if (mod10(d.substring(10, 20)) != d[20].digitToInt()) return false
+        if (mod10(d.substring(21, 31)) != d[31].digitToInt()) return false
+        // Reconstrói o código de barras sem DV geral (pos. 4) e valida o DV geral (pos. 32 da linha digitável).
+        val barWithoutDv = d.substring(0, 4) + d.substring(33, 47) + d.substring(4, 9) + d.substring(10, 20) + d.substring(21, 31)
+        return mod11Bank(barWithoutDv) == d[32].digitToInt()
+    }
+
+    internal fun validConcessionaria48(d: String): Boolean {
+        if (d.length != 48 || d[0] != '8' || d[2] !in setOf('6', '7', '8', '9')) return false
+        val useMod10 = d[2] == '6' || d[2] == '7'
+        val dv = { s: String -> if (useMod10) mod10(s) else mod11Arrecadacao(s) }
+        for (i in 0 until 4) {
+            val block = d.substring(i * 12, i * 12 + 11)
+            if (dv(block) != d[i * 12 + 11].digitToInt()) return false
+        }
+        val bar44 = d.substring(0, 11) + d.substring(12, 23) + d.substring(24, 35) + d.substring(36, 47)
+        val withoutGeneralDv = bar44.substring(0, 3) + bar44.substring(4, 44)
+        return dv(withoutGeneralDv) == bar44[3].digitToInt()
+    }
 
     private fun validBarcode44(d: String): Boolean {
         if (d.length != 44) return false
-        if (d[0] == '8') return d[2] in setOf('6', '7', '8', '9')
+        if (d[0] == '8') {
+            if (d[2] !in setOf('6', '7', '8', '9')) return false
+            val withoutDv = d.substring(0, 3) + d.substring(4, 44)
+            val expected = if (d[2] == '6' || d[2] == '7') mod10(withoutDv) else mod11Arrecadacao(withoutDv)
+            return expected == d[3].digitToInt()
+        }
+        if (d[3] != '9') return false
         val withoutDv = d.substring(0, 4) + d.substring(5, 44)
         return mod11Bank(withoutDv) == d[4].digitToInt()
     }
@@ -241,24 +280,43 @@ internal object BillDetails {
     private fun formatCents(cents: Long): String? {
         if (cents <= 0L || cents > 99_999_999_99L) return null
         val bd = BigDecimal.valueOf(cents, 2)
-        return "R$ " + moneyFormat.format(bd)
+        return formatMoney(bd)
     }
 
     // ---------- Parser EMV BR Code (Pix Copia e Cola / QR Code Pix) ----------
 
+    /** Valida o CRC16-CCITT (polinômio 0x1021, inicial 0xFFFF) do padrão BR Code do Banco Central. */
+    internal fun isValidPixCrc(payload: String): Boolean {
+        if (payload.length < 12) return false
+        val body = payload.substring(0, payload.length - 4)
+        if (!body.endsWith("6304")) return false
+        val expected = payload.substring(payload.length - 4).uppercase(Locale.ROOT)
+        var crc = 0xFFFF
+        for (b in body.toByteArray(Charsets.UTF_8)) {
+            crc = crc xor ((b.toInt() and 0xFF) shl 8)
+            repeat(8) {
+                crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x1021) and 0xFFFF else (crc shl 1) and 0xFFFF
+            }
+        }
+        return "%04X".format(Locale.ROOT, crc) == expected
+    }
+
     /** Decodifica um código "000201..." (Pix estático ou dinâmico / BolePix) e extrai recebedor, valor e chave. */
     fun parsePixEmv(rawPayload: String): PixInfo? {
-        val payload = rawPayload.trim()
-        if (!payload.startsWith("000201") || !"br.gov.bcb.pix".let { it in payload.lowercase(Locale.ROOT) }) return null
-        val root = parseTlv(payload)
+        val payload = rawPayload.replace(Regex("[\\r\\n]+"), "").trim()
+        if (!payload.startsWith("000201") || "br.gov.bcb.pix" !in payload.lowercase(Locale.ROOT)) return null
+        if (!isValidPixCrc(payload)) return null
+        val root = parseTlvStrict(payload) ?: return null
+        var foundPixGui = false
         var pixKey: String? = null
         var pixDesc: String? = null
         var dynamicUrl: String? = null
         for ((tag, value) in root) {
             val num = tag.toIntOrNull() ?: continue
             if (num in 26..51) {
-                val sub = parseTlv(value)
+                val sub = parseTlvStrict(value) ?: continue
                 if (sub["00"]?.equals("br.gov.bcb.pix", ignoreCase = true) == true) {
+                    foundPixGui = true
                     pixKey = sub["01"]?.trim()?.takeIf { it.isNotBlank() }
                     pixDesc = sub["02"]?.trim()?.takeIf { it.isNotBlank() }
                     dynamicUrl = sub["25"]?.trim()?.takeIf { it.isNotBlank() }
@@ -266,7 +324,8 @@ internal object BillDetails {
                 }
             }
         }
-        val amount = root["54"]?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }?.let { "R$ " + moneyFormat.format(it) }
+        if (!foundPixGui) return null
+        val amount = root["54"]?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }?.let(::formatMoney)
         val rawName = root["59"]?.trim()?.takeUnless {
             it.isBlank() || it.equals("N", ignoreCase = true) || it.equals("NAO INFORMADO", ignoreCase = true)
         }
@@ -282,13 +341,14 @@ internal object BillDetails {
         )
     }
 
-    private fun parseTlv(data: String): Map<String, String> {
+    private fun parseTlvStrict(data: String): Map<String, String>? {
         val out = LinkedHashMap<String, String>()
         var i = 0
-        while (i + 4 <= data.length) {
+        while (i < data.length) {
+            if (i + 4 > data.length) return null
             val tag = data.substring(i, i + 2)
-            val len = data.substring(i + 2, i + 4).toIntOrNull() ?: break
-            if (len < 0 || i + 4 + len > data.length) break
+            val len = data.substring(i + 2, i + 4).toIntOrNull() ?: return null
+            if (len < 0 || i + 4 + len > data.length) return null
             out[tag] = data.substring(i + 4, i + 4 + len)
             i += 4 + len
         }

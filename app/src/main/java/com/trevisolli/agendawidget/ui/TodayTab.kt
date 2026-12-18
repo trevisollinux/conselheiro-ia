@@ -61,6 +61,7 @@ import com.trevisolli.agendawidget.smart.Briefing
 import com.trevisolli.agendawidget.smart.Parcels
 import com.trevisolli.agendawidget.smart.QuickAction
 import com.trevisolli.agendawidget.smart.QuickActions
+import com.trevisolli.agendawidget.smart.Slots
 import com.trevisolli.agendawidget.smart.Suggestion
 import com.trevisolli.agendawidget.smart.SuggestionStore
 import com.trevisolli.agendawidget.smart.VoiceQueue
@@ -378,6 +379,23 @@ private fun DayCard(
                 style = if (advice.length > 120) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
+            val dailyHints = remember(snapshot.updatedAt, weather) {
+                buildList {
+                    weather?.let { addAll(WeatherSource.insights(it, snapshot.items).take(2)) }
+                    Slots.todayHighlight(snapshot.items)?.let { add("🍃 ${it.replaceFirstChar { c -> c.uppercase() }}") }
+                }.take(2)
+            }
+            if (dailyHints.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    dailyHints.forEach { hint ->
+                        Text(
+                            hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            }
             Button(
                 onClick = onPrepare,
                 enabled = !busy,

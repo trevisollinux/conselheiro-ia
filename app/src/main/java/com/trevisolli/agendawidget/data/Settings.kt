@@ -107,15 +107,6 @@ class Settings(context: Context) {
     val aiLightReady: Boolean
         get() = useAi && aiKey.isNotBlank() && com.trevisolli.agendawidget.smart.AiClient.pausedUntil(lightModel) == 0L
 
-    /** Token de integração interna do Notion ("Internal Integration Secret"). */
-    var notionToken: String
-        get() = Secrets.get(prefs, "notion_token")
-        set(value) = Secrets.put(prefs, "notion_token", value.trim())
-
-    var notionLastScan: Long
-        get() = prefs.getLong("notion_last_scan", 0)
-        set(value) = prefs.edit().putLong("notion_last_scan", value).apply()
-
     fun hasSeen(key: String) = key in prefs.getStringSet("seen", emptySet()).orEmpty()
 
     /** Trechos de notas já analisados, para não sugerir de novo o que foi descartado. */
@@ -128,31 +119,11 @@ class Settings(context: Context) {
         return true
     }
 
-    /** true = paisagem que muda sozinha; false = escuro clássico. */
-    var artBackground: Boolean
-        get() = prefs.getBoolean("art_bg", true)
-        set(value) = prefs.edit().putBoolean("art_bg", value).apply()
-
-    /** Fundo do widget. Migra o antigo liga/desliga da paisagem. */
+    /** Fundo do widget. Valores antigos ("LANDSCAPE"/"ART") caem para Papel. */
     var widgetTheme: WidgetTheme
         get() = WidgetTheme.entries.firstOrNull { it.name == prefs.getString("widget_theme", null) }
-            // Instalação nova: Noir. Quem usava a paisagem antiga continua nela.
-            ?: if (prefs.contains("art_bg") && artBackground) WidgetTheme.LANDSCAPE else WidgetTheme.DARK
+            ?: WidgetTheme.DARK
         set(value) = prefs.edit().putString("widget_theme", value.name).apply()
-
-    /** Cena fixa da paisagem; vazio = muda sozinha. */
-    var sceneChoice: String
-        get() = prefs.getString("scene_choice", "").orEmpty()
-        set(value) = prefs.edit().putString("scene_choice", value).apply()
-
-    var artStyle: ArtStyle
-        get() = ArtStyle.entries.firstOrNull { it.name == prefs.getString("art_style", null) } ?: ArtStyle.GENERAL
-        set(value) = prefs.edit().putString("art_style", value.name).apply()
-
-    /** De quanto em quanto tempo a paisagem/obra muda. */
-    var rotateMinutes: Int
-        get() = prefs.getInt("rotate_minutes", 60)
-        set(value) = prefs.edit().putInt("rotate_minutes", value).apply()
 
     /** Cidade para a previsão do tempo (vazio = sem clima). */
     var city: String
@@ -172,32 +143,9 @@ class Settings(context: Context) {
         get() = prefs.getFloat("city_lon", 0f).toDouble()
         set(value) = prefs.edit().putFloat("city_lon", value.toFloat()).apply()
 
-    /** Estado da obra de arte atual. */
-    var artFetchedAt: Long
-        get() = prefs.getLong("art_fetched_at", 0)
-        set(value) = prefs.edit().putLong("art_fetched_at", value).apply()
-
-    var artFetchedStyle: String
-        get() = prefs.getString("art_fetched_style", "").orEmpty()
-        set(value) = prefs.edit().putString("art_fetched_style", value).apply()
-
-    /** Último problema ao buscar obra (mostrado só nas Configurações, nunca no widget). */
-    var artError: String
-        get() = prefs.getString("art_error", "").orEmpty()
-        set(value) = prefs.edit().putString("art_error", value).apply()
-
-    var artCaption: String
-        get() = prefs.getString("art_caption", "").orEmpty()
-        set(value) = prefs.edit().putString("art_caption", value).apply()
-
     var appTheme: AppTheme
         get() = AppTheme.entries.firstOrNull { it.name == prefs.getString("app_theme", null) } ?: AppTheme.SYSTEM
         set(value) = prefs.edit().putString("app_theme", value.name).apply()
-
-    /** Somado à semente da paisagem: o ↻ do widget sorteia outra cena na hora. */
-    var sceneNonce: Long
-        get() = prefs.getLong("scene_nonce", 0)
-        set(value) = prefs.edit().putLong("scene_nonce", value).apply()
 
     /** Opacidade do fundo do widget, em %. */
     var widgetOpacity: Int
@@ -267,17 +215,6 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("notif_groups", false)
         set(value) = prefs.edit().putBoolean("notif_groups", value).apply()
 
-    /** Palavra que liga a conversa por voz. */
-    var wakeWord: com.trevisolli.agendawidget.smart.WakeWord
-        get() = com.trevisolli.agendawidget.smart.WakeWord.entries
-            .firstOrNull { it.name == prefs.getString("wake_word", null) }
-            ?: com.trevisolli.agendawidget.smart.WakeWord.CONSIGLIERE
-        set(value) = prefs.edit().putString("wake_word", value.name).apply()
-
-    var geminiLiveVoice: Boolean
-        get() = prefs.getBoolean("gemini_live_voice", false)
-        set(value) = prefs.edit().putBoolean("gemini_live_voice", value).apply()
-
     var speakWidgetReplies: Boolean
         get() = prefs.getBoolean("speak_widget_replies", false)
         set(value) = prefs.edit().putBoolean("speak_widget_replies", value).apply()
@@ -326,11 +263,9 @@ class Settings(context: Context) {
             .put("profiles", profiles)
             .put("detect", detectNotifications)
             .put("groups", notifGroups)
-            .put("notion", notionToken)
             .put("mailAddr", prefs.getString("mail_address", "").orEmpty())
             .put("mailPass", Secrets.get(prefs, "mail_password"))
             .put("speakWidget", speakWidgetReplies)
-            .put("liveVoice", geminiLiveVoice)
             .put("name", userName)
             .put("city", city)
             .put("lat", cityLat)
@@ -369,7 +304,6 @@ class Settings(context: Context) {
         }
         detectNotifications = json.optBoolean("detect")
         if (json.has("groups")) notifGroups = json.optBoolean("groups")
-        notionToken = json.optString("notion")
         val mailAddr = json.optString("mailAddr").trim()
         val mailPass = json.optString("mailPass").replace(" ", "")
         if (mailAddr.isNotBlank() && mailPass.isNotBlank()) {
@@ -380,14 +314,12 @@ class Settings(context: Context) {
                 .remove("mail_ok").remove("mail_error").remove("mail_count").apply()
         }
         if (json.has("speakWidget")) speakWidgetReplies = json.optBoolean("speakWidget")
-        if (json.has("liveVoice")) geminiLiveVoice = json.optBoolean("liveVoice")
         userName = json.optString("name")
         val importedCity = json.optString("city")
         if (importedCity.isNotBlank()) useLocation = false
         city = importedCity
         cityLat = json.optDouble("lat", 0.0)
         cityLon = json.optDouble("lon", 0.0)
-        notionLastScan = 0
         summaryCacheKey = ""
         return true
     }
@@ -428,52 +360,10 @@ enum class Range(val label: String, val from: Long, val to: Long) {
 }
 
 enum class WidgetTheme(val label: String) {
-    LANDSCAPE("Paisagem"),
-    ART("Obras de arte"),
-    LIGHT("Creme"),
+    LIGHT("Papel"),
     DARK("Noir"),
     NOTEBOOK("Caderno"),
-    POSTIT("Post-it"),
-}
-
-/**
- * Estilos de obra do Met Museum (domínio público, sem chave). Cada estilo junta algumas buscas;
- * "isHighlight" = só os destaques escolhidos pelos curadores do museu.
- */
-enum class ArtStyle(val label: String, val queries: List<String>) {
-    GENERAL(
-        "Geral",
-        listOf("isHighlight=true&hasImages=true&departmentId=11&q=painting"),
-    ),
-    JAPANESE(
-        "Japonesa",
-        listOf(
-            "isHighlight=true&hasImages=true&departmentId=6&artistOrCulture=true&q=Japan",
-            "hasImages=true&artistOrCulture=true&q=Hokusai",
-            "hasImages=true&artistOrCulture=true&q=Hiroshige",
-        ),
-    ),
-    RENAISSANCE(
-        "Renascença",
-        listOf("isHighlight=true&hasImages=true&departmentId=11&dateBegin=1400&dateEnd=1600&q=painting"),
-    ),
-    IMPRESSIONISM(
-        "Impressionismo",
-        listOf(
-            "isHighlight=true&hasImages=true&departmentId=11&dateBegin=1860&dateEnd=1910&q=landscape",
-            "isHighlight=true&hasImages=true&artistOrCulture=true&q=Monet",
-        ),
-    ),
-    SOCIAL_REALISM(
-        "Realismo social",
-        listOf(
-            "hasImages=true&departmentId=11&artistOrCulture=true&q=Millet",
-            "hasImages=true&departmentId=11&artistOrCulture=true&q=Courbet",
-            "hasImages=true&departmentId=11&artistOrCulture=true&q=Daumier",
-            "hasImages=true&departmentId=1&artistOrCulture=true&q=Bellows",
-            "hasImages=true&departmentId=1&artistOrCulture=true&q=Sloan",
-        ),
-    ),
+    MINT("Menta"),
 }
 
 enum class AppTheme(val label: String) {

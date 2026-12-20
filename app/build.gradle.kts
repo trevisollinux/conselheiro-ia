@@ -16,7 +16,7 @@ android {
         // então todo APK novo instala por cima mesmo que ninguém lembre de mudar a versão.
         val ciBuild = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = ciBuild?.let { 1000 + it } ?: 51
-        versionName = "3.9.1"
+        versionName = "4.0"
         buildConfigField("String", "BUILD_NUMBER", "\"${ciBuild ?: "local"}\"")
 
         // Só celulares reais (ARM): deixa o APK bem menor.
@@ -80,7 +80,6 @@ android {
 }
 
 dependencies {
-    implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
@@ -99,7 +98,6 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
-    implementation("com.google.android.gms:play-services-location:21.3.0")
     // IMAP (e-mail) no Android
     implementation("com.sun.mail:android-mail:1.6.7")
     implementation("com.sun.mail:android-activation:1.6.7")

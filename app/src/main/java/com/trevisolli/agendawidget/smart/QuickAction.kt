@@ -36,6 +36,10 @@ data class QuickAction(val kind: String, val label: String, val target: String =
         const val PAY_BILL = "pay_bill"
         /** Ignora uma conta/falso positivo para não aparecer mais nem entrar em gastos. */
         const val DISMISS_BILL = "dismiss_bill"
+        /** Conclui um aviso/tarefa do Caderno (Bullet Journal) direto pela notificação. */
+        const val BULLET_DONE = "bullet_done"
+        /** Adia em 1h um aviso do Caderno direto pela notificação. */
+        const val BULLET_SNOOZE = "bullet_snooze"
 
         fun fromJson(o: JSONObject) = QuickAction(o.getString("kind"), o.getString("label"), o.optString("target"), o.optString("text"))
     }
@@ -67,6 +71,19 @@ object QuickActions {
                 androidx.core.app.NotificationManagerCompat.from(context).cancel(a.target.hashCode())
                 com.trevisolli.agendawidget.widget.RefreshWorker.runNow(context)
                 Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                return
+            }
+            QuickAction.BULLET_DONE -> {
+                BulletJournal.toggleDone(context, a.target)
+                androidx.core.app.NotificationManagerCompat.from(context).cancel(BulletAlarm.notificationId(a.target))
+                com.trevisolli.agendawidget.widget.RefreshWorker.runNow(context)
+                Toast.makeText(context, "× Concluído no caderno", Toast.LENGTH_SHORT).show()
+                return
+            }
+            QuickAction.BULLET_SNOOZE -> {
+                BulletJournal.snooze(context, a.target, 60)
+                androidx.core.app.NotificationManagerCompat.from(context).cancel(BulletAlarm.notificationId(a.target))
+                Toast.makeText(context, "⏰ Aviso adiado em 1 hora", Toast.LENGTH_SHORT).show()
                 return
             }
             QuickAction.DELETE -> {

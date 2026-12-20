@@ -42,10 +42,10 @@ object Memory {
     /** Apaga o que mais parece com o texto (para "esquece a senha do Wi-Fi"). */
     @Synchronized
     fun forget(context: Context, about: String): Fact? {
-        val words = Places.norm(about).split(Regex("\\W+")).filter { it.length > 2 && it !in STOPWORDS }
+        val words = BillDetails.norm(about).split(Regex("\\W+")).filter { it.length > 2 && it !in STOPWORDS }
         if (words.isEmpty()) return null
-        val hit = all(context).maxByOrNull { f -> words.count { Places.norm(f.text).contains(it) } }
-            ?.takeIf { f -> words.count { Places.norm(f.text).contains(it) } > 0 } ?: return null
+        val hit = all(context).maxByOrNull { f -> words.count { BillDetails.norm(f.text).contains(it) } }
+            ?.takeIf { f -> words.count { BillDetails.norm(f.text).contains(it) } > 0 } ?: return null
         remove(context, hit.id)
         return hit
     }
@@ -54,13 +54,13 @@ object Memory {
     fun search(context: Context, question: String): Fact? = matchFact(all(context), question)
 
     internal fun matchFact(facts: List<Fact>, question: String): Fact? {
-        val words = Places.norm(question).split(Regex("\\W+")).filter { it.length > 3 && it !in STOPWORDS }
+        val words = BillDetails.norm(question).split(Regex("\\W+")).filter { it.length > 3 && it !in STOPWORDS }
         if (words.isEmpty()) return null
         return facts.maxByOrNull { f ->
-            val tokens = Places.norm(f.text).split(Regex("\\W+")).toSet()
+            val tokens = BillDetails.norm(f.text).split(Regex("\\W+")).toSet()
             words.count { it in tokens }
         }?.takeIf { f ->
-            val tokens = Places.norm(f.text).split(Regex("\\W+")).toSet()
+            val tokens = BillDetails.norm(f.text).split(Regex("\\W+")).toSet()
             words.count { it in tokens } >= 1
         }
     }

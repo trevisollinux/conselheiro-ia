@@ -59,7 +59,6 @@ import com.trevisolli.agendawidget.smart.AiProvider
 import com.trevisolli.agendawidget.smart.Assistant
 import com.trevisolli.agendawidget.smart.ChatMessage
 import com.trevisolli.agendawidget.smart.VoiceRecorder
-import com.trevisolli.agendawidget.smart.WakeAudio
 import com.trevisolli.agendawidget.smart.VoiceConversation
 import com.trevisolli.agendawidget.smart.SpokenReply
 import com.trevisolli.agendawidget.smart.GeminiVoice
@@ -73,6 +72,7 @@ import kotlinx.coroutines.async
 class VoiceActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_CONVERSATION = "voice_conversation"
+        private const val END_SILENCE_MS = 600L
 
         fun conversationIntent(context: Context) = Intent(context, VoiceActivity::class.java)
             .putExtra(EXTRA_CONVERSATION, true)
@@ -207,8 +207,8 @@ class VoiceActivity : ComponentActivity() {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, WakeAudio.END_SILENCE_MS)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, WakeAudio.END_SILENCE_MS)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, END_SILENCE_MS)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, END_SILENCE_MS)
         return try {
             speech = sr
             phase = "live"
@@ -371,7 +371,7 @@ class VoiceActivity : ComponentActivity() {
                 val elapsed = now - startedAt
                 seconds = (elapsed / 1000).toInt()
                 if (conversation && audio.maxAmplitude() >= 700) lastVoiceAt = now
-                val finishedSpeaking = lastVoiceAt?.let { now - it >= WakeAudio.END_SILENCE_MS } == true
+                val finishedSpeaking = lastVoiceAt?.let { now - it >= END_SILENCE_MS } == true
                 if (elapsed >= 60_000 || (elapsed >= 700 && finishedSpeaking)) {
                     sendAudio()
                     break

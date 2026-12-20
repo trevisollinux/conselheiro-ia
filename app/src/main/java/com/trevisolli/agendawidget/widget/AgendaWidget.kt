@@ -56,7 +56,6 @@ import com.trevisolli.agendawidget.data.AgendaItem
 import com.trevisolli.agendawidget.data.AgendaRepository
 import com.trevisolli.agendawidget.data.Format
 import com.trevisolli.agendawidget.data.Range
-import com.trevisolli.agendawidget.data.WidgetTheme
 import com.trevisolli.agendawidget.smart.ChatStore
 import com.trevisolli.agendawidget.ChatActivity
 import com.trevisolli.agendawidget.data.Settings
@@ -183,10 +182,6 @@ class MoveAction : ActionCallback {
 
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        // Atualiza compromissos e troca a arte: obra nova ou outra paisagem.
-        val s = Settings(context)
-        s.artFetchedAt = 0
-        s.sceneNonce = s.sceneNonce + 1
         RefreshWorker.runNow(context)
     }
 }
@@ -206,18 +201,17 @@ private fun Content(snapshot: Snapshot) {
         if (pixels > 250_000f) scale *= kotlin.math.sqrt(250_000f / pixels)
         val w = (rawW * scale).toInt().coerceAtLeast(1)
         val h = (rawH * scale).toInt().coerceAtLeast(1)
-        val art = Backgrounds.render(context, w, h, java.time.LocalTime.now().hour, 24 * density * scale)
+        val art = Backgrounds.render(context, w, h, 24 * density * scale)
         Image(
             provider = ImageProvider(art.bitmap),
             contentDescription = null,
             contentScale = ContentScale.FillBounds,
             modifier = GlanceModifier.fillMaxSize(),
         )
-        // Legenda só para obras de arte (título — artista).
         Body(
             snapshot, if (art.dark) LIGHT_INK else DARK_INK,
-            art.label.takeIf { settings.widgetTheme == WidgetTheme.ART && it.isNotBlank() },
-            frosted = settings.widgetTheme == WidgetTheme.ART || settings.widgetTheme == WidgetTheme.LANDSCAPE,
+            footer = null,
+            frosted = false,
         )
     }
 }

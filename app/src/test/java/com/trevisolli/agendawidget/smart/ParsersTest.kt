@@ -184,11 +184,62 @@ class ParsersTest {
     }
 }
 
-class AudioImportTest {
-    @Test fun cabecalhoAdts() {
-        // AAC-LC, 44,1 kHz, estéreo, quadro de 100 bytes.
-        val h = AudioImport.adtsHeader(100, 2, 44100, 2).map { it.toInt() and 0xFF }
-        assertEquals(listOf(0xFF, 0xF1, 0x50, 0x80, 0x0D, 0x7F, 0xFC), h)
+class BulletJournalTest {
+    private val today = LocalDate.of(2026, 12, 19)
+
+    @Test fun parseQuickInputReconheceSimbolosEHorario() {
+        val t1 = BulletJournal.parseQuickInput("* ligar pro contador amanhã 10h", today = today)!!
+        assertEquals(BulletJournal.BulletSymbol.TASK, t1.symbol)
+        assertTrue(t1.priority)
+        assertFalse(t1.inspire)
+        assertEquals(today.plusDays(1), t1.date)
+        assertEquals(LocalTime.of(10, 0), t1.reminderTime)
+
+        val e1 = BulletJournal.parseQuickInput("o Dentista sexta 15:30", today = today)!!
+        assertEquals(BulletJournal.BulletSymbol.EVENT, e1.symbol)
+        assertEquals(LocalTime.of(15, 30), e1.reminderTime)
+
+        val n1 = BulletJournal.parseQuickInput("! - Ideia de presente para o Natal", today = today)!!
+        assertEquals(BulletJournal.BulletSymbol.NOTE, n1.symbol)
+        assertTrue(n1.inspire)
+
+        assertNull(BulletJournal.parseQuickInput("* !  ", today = today))
+    }
+
+    @Test fun promptBlockDestacaPrioridadesEAvisosEIgnoraConcluidas() {
+        val entries = listOf(
+            BulletJournal.Entry(symbol = BulletJournal.BulletSymbol.TASK, text = "Pagar IPVA", date = today, reminderTime = LocalTime.of(14, 0), priority = true),
+            BulletJournal.Entry(symbol = BulletJournal.BulletSymbol.DONE, text = "Feito ontem", date = today),
+            BulletJournal.Entry(symbol = BulletJournal.BulletSymbol.TASK, text = "Pendência antiga", date = today.minusDays(2)),
+            BulletJournal.Entry(symbol = BulletJournal.BulletSymbol.NOTE, text = "Comprar livro novo", date = today),
+        )
+        val block = BulletJournal.promptBlock(entries, today)
+        assertTrue(block.contains("* • Pagar IPVA"))
+        assertTrue(block.contains("14:00"))
+        assertTrue(block.contains("Pendência antiga"))
+        assertTrue(block.contains("Comprar livro novo"))
+        assertFalse(block.contains("Feito ontem"))
+    }
+
+    @Test fun entryJsonRoundTrip() {
+        val original = BulletJournal.Entry(
+            id = "b-1",
+            symbol = BulletJournal.BulletSymbol.EVENT,
+            text = "Consulta médica",
+            date = today.plusDays(3),
+            reminderTime = LocalTime.of(9, 30),
+            priority = true,
+            inspire = false,
+            migratedTo = "22/12",
+        )
+        val restored = BulletJournal.Entry.fromJson(original.toJson())
+        assertEquals(original.id, restored.id)
+        assertEquals(original.symbol, restored.symbol)
+        assertEquals(original.text, restored.text)
+        assertEquals(original.date, restored.date)
+        assertEquals(original.reminderTime, restored.reminderTime)
+        assertEquals(original.priority, restored.priority)
+        assertEquals(original.migratedTo, restored.migratedTo)
     }
 }
 

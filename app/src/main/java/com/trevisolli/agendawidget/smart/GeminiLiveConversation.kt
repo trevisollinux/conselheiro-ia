@@ -280,7 +280,7 @@ internal object GeminiLiveConversation {
 
     internal fun setup(personal: Boolean): JSONObject {
         val access = if (personal) {
-            "Use as funções do app para consultar agenda, previsão e mensagens ou para criar eventos, tarefas e memórias quando a pessoa pedir."
+            "Use as funções do app para consultar agenda, previsão, mensagens e gastos/contas pagas, ou para criar eventos, tarefas, memórias e registrar pagamentos quando a pessoa pedir."
         } else {
             "O aparelho está bloqueado. Responda perguntas gerais. Para agenda, e-mail, mensagens e dados pessoais, peça para desbloquear."
         }

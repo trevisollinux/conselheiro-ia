@@ -48,6 +48,17 @@ internal object GeminiLiveTools {
             ))
             put(declare("guardar_memoria", "Guarda uma informação pessoal pedida pela pessoa ('lembra que...').",
                 field = "fato", fieldDescription = "Fato a guardar.", required = true))
+            put(declare("consultar_gastos", "Consulta a memória de gastos: contas pagas, totais por mês/semana/ano e contas ainda em aberto.",
+                field = "periodo", fieldDescription = "Período ou termo opcional (ex.: 'este mês', 'mês passado', 'mercado')."))
+            put(declareMulti(
+                "registrar_pagamento",
+                "Registra uma conta como paga (ou um gasto feito) na memória de gastos do usuário.",
+                mapOf(
+                    "conta" to "Nome da conta ou estabelecimento pago.",
+                    "valor" to "Valor pago, ex.: 'R$ 140,00' (opcional).",
+                ),
+                required = listOf("conta"),
+            ))
         }
     }
 
@@ -76,6 +87,25 @@ internal object GeminiLiveTools {
             else {
                 Memory.add(context, fact)
                 result("Guardado na memória: $fact")
+            }
+        } else locked()
+        "consultar_gastos" -> if (allowPersonal()) {
+            val period = args.optStr("periodo").trim()
+            val answer = if (period.isNotBlank()) {
+                Bills.spendingAnswerOffline(Bills.allWithHistory(context), "quanto gastei $period")
+            } else null
+            val block = answer ?: Bills.spendingPromptBlock(context)
+                .ifBlank { "Ainda não há contas pagas nem pendentes registradas na memória de gastos." }
+            result(block.take(4_000))
+        } else locked()
+        "registrar_pagamento" -> if (allowPersonal()) {
+            val payee = args.optStr("conta").trim().take(120)
+            val value = args.optStr("valor").trim().takeIf { it.isNotBlank() }
+            if (payee.isBlank()) result("Informe qual conta foi paga.")
+            else {
+                val saved = Bills.recordManualPaid(context, payee, value)
+                RefreshWorker.runNow(context)
+                result("Salvo na memória de gastos: ${Bills.displayName(saved)}" + (saved.value?.let { " · $it" } ?: ""))
             }
         } else locked()
         else -> result("Função indisponível.")

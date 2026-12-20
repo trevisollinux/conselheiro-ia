@@ -5,8 +5,15 @@ import com.trevisolli.agendawidget.data.AtomicJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.math.BigDecimal
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
@@ -32,17 +39,48 @@ object Bills {
         val institution: String? = null,
         /** Referência / descrição extra (assunto do e-mail, serviço, origem PDF). */
         val note: String? = null,
+        /** Conta descartada pelo usuário (não era conta real; nunca entra em gastos nem reabre). */
+        val dismissed: Boolean = false,
+        /** Momento em que o usuário marcou como paga (para a memória de gastos). */
+        val paidAt: Long? = null,
+    )
+
+    private val ptBr = Locale("pt", "BR")
+    private val moneyFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.00", DecimalFormatSymbols(ptBr)) }
+    private val MONTH_MAP = mapOf(
+        "janeiro" to 1, "jan" to 1,
+        "fevereiro" to 2, "fev" to 2,
+        "marco" to 3, "mar" to 3,
+        "abril" to 4, "abr" to 4,
+        "maio" to 5, "mai" to 5,
+        "junho" to 6, "jun" to 6,
+        "julho" to 7, "jul" to 7,
+        "agosto" to 8, "ago" to 8,
+        "setembro" to 9, "set" to 9,
+        "outubro" to 10, "out" to 10,
+        "novembro" to 11, "nov" to 11,
+        "dezembro" to 12, "dez" to 12,
     )
 
     /** Preserva espaços do beneficiário e tolera quebra de linha em e-mails/OCR (validado por CRC16 em parsePixEmv). */
     private val PIX = Regex("000201[\\s\\S]{40,650}?6304[0-9A-Fa-f]{4}")
     private val VALUE = Regex("R\\$\\s*(\\d+(?:\\.\\d{3})*(?:,\\d{2})?)(?![\\d,])")
-    private val DUE = Regex("(venc\\w*|pagar at[eé]|pag[aá]vel at[eé]|vence em)\\D{0,20}(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?", RegexOption.IGNORE_CASE)
+    private val AMOUNT_DIGITS = Regex("(\\d{1,3}(?:\\.\\d{3})*(?:,\\d{2})?|\\d+(?:[.,]\\d{1,2})?)")
+    private val DUE = Regex("(venc\\w*|pagar at[eé]|pag[aá]vel at[eé]|vence(?:r[aá])?\\s+(?:em|dia|no dia))\\D{0,20}(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?", RegexOption.IGNORE_CASE)
+    private val DUE_TEXT_MONTH = Regex(
+        "(venc\\w*|pagar at[eé]|pag[aá]vel at[eé]|vence(?:r[aá])?\\s+(?:em|dia|no dia))\\D{0,20}(\\d{1,2})\\s*(?:de\\s+|/|-)\\s*(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)\\.?(?:\\s*(?:de\\s+|/|-)\\s*(\\d{2,4}))?(?![a-zA-Z])",
+        RegexOption.IGNORE_CASE,
+    )
     private val RELATIVE_DUE = Regex("(?:vence|vencimento|pagar at[eé]|at[eé])\\s+(?:em\\s+)?(hoje|amanh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo)", RegexOption.IGNORE_CASE)
     private val PAYMENT_REQUEST = Regex(
-        "^(?:assunto:\\s*)?pagar\\s+|\\b(?:cobran[cç]a|valor (?:a pagar|em aberto)|pix pendente|pagamento pendente)\\b|" +
-            "\\b(?:consegue|pode|precisa|favor|lembre de|tem que)\\s+(?:me\\s+)?(?:pagar|fazer (?:o |um )?pix)\\b|" +
-            "\\b(?:pagar at[eé]|vence em|vencimento)\\b",
+        "^(?:assunto:\\s*)?pagar\\s+|" +
+            "(?:consegue|pode|favor|por favor|lembre(?:-se)? de|n[aã]o esque[cç]a de)\\s+(?:me\\s+)?(?:pagar|fazer (?:o |um )?pix)\\b|" +
+            "(?:^|\\b(?:voc[eê]|vc)\\s+)(?:precisa|tem que|deve)\\s+(?:me\\s+)?(?:pagar|fazer (?:o |um )?pix)\\b|" +
+            "\\b(?:valor (?:a pagar|em aberto|total da fatura|da fatura|do boleto)|pix pendente|pagamento pendente|" +
+            "cobran[cç]a (?:em aberto|pendente|vencida)|" +
+            "pague (?:seu cart[aã]o|sua fatura|sua conta|o boleto|seu boleto)|" +
+            "fatura (?:fechada|dispon[ií]vel|em aberto|vencida|vence))\\b|" +
+            "\\b(?:pagar at[eé]|vence(?:r[aá])?\\s+(?:em|dia|no dia|hoje|amanh[aã])|aviso de vencimento|vencimento(?:\\s+em|\\s*:|\\s+\\d))\\b",
         setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
     )
     private val PAID = Regex(
@@ -62,12 +100,18 @@ object Bills {
     private val SHORT_DUE = DateTimeFormatter.ofPattern("dd/MM")
 
     internal fun hasPaymentRequest(text: String) =
-        !BillDetails.isIncomingSaleOrCredit(text) && PAYMENT_REQUEST.containsMatchIn(text.trim())
+        !BillDetails.isIncomingSaleOrCredit(text) &&
+            !BillDetails.isPromotionalOrNewsletter(text) &&
+            !BillDetails.isPriceOrAutoDebitNotice(text) &&
+            PAYMENT_REQUEST.containsMatchIn(text.trim())
     internal fun hasPaymentDetails(text: String) = VALUE.containsMatchIn(text) || KEY.containsMatchIn(text)
 
     fun find(
         text: String, payee: String, today: LocalDate = LocalDate.now(),
         allowTextRequest: Boolean = true,
+        isEmail: Boolean = false,
+        isBulk: Boolean = false,
+        senderAddress: String? = null,
     ): List<Bill> {
         val cleaned = BillDetails.cleanSpaces(text)
         // Vendas feitas pelo usuário, repasses e Pix recebido nunca viram conta a pagar.
@@ -97,15 +141,12 @@ object Bills {
             val d = m.groupValues[2].toInt()
             val mo = m.groupValues[3].toInt()
             val explicitYear = m.groupValues[4].takeIf { it.isNotBlank() }?.toInt()?.let { if (it < 100) 2000 + it else it }
-            if (explicitYear != null) {
-                runCatching { LocalDate.of(explicitYear, mo, d) }.getOrNull()
-            } else {
-                // "Vencimento 05/01" recebido em dezembro vira janeiro do ano seguinte.
-                runCatching {
-                    val candidate = LocalDate.of(today.year, mo, d)
-                    if (candidate.isBefore(today.minusDays(60))) candidate.plusYears(1) else candidate
-                }.getOrNull()
-            }
+            resolveDueDate(d, mo, explicitYear, today)
+        } ?: DUE_TEXT_MONTH.find(codeSearchText)?.let { m ->
+            val d = m.groupValues[2].toInt()
+            val mo = MONTH_MAP[BillDetails.norm(m.groupValues[3])] ?: return@let null
+            val explicitYear = m.groupValues[4].takeIf { it.isNotBlank() }?.toInt()?.let { if (it < 100) 2000 + it else it }
+            resolveDueDate(d, mo, explicitYear, today)
         } ?: RELATIVE_DUE.find(codeSearchText)?.let { RuleParser.parse(it.groupValues[1], today).date }
 
         val title = TITLE.find(freshText)?.value?.substringBefore("R$")?.trim()?.takeUnless {
@@ -171,14 +212,23 @@ object Bills {
         }
         if (coded.isNotEmpty()) return coded.distinctBy { it.code }
 
-        // Sem código de boleto/Pix validado, estornos/reembolsos/cashback não viram conta a pagar.
+        // Sem código de boleto/Pix validado, estornos, avisos de preço, redes sociais, promoções e newsletters não viram conta a pagar.
         if (BillDetails.isIncomingSaleOrCredit(cleaned)) return emptyList()
+        if (BillDetails.isPriceOrAutoDebitNotice(freshText)) return emptyList()
+        if (BillDetails.isSocialOrNewsletterSender(payee, senderAddress)) return emptyList()
 
-        if (!allowTextRequest || !PAYMENT_REQUEST.containsMatchIn(freshText)) return emptyList()
+        val explicitBilling = BillDetails.hasExplicitBillingHeader(freshText)
+        if (isBulk && !explicitBilling) return emptyList()
+        if (BillDetails.isPromotionalOrNewsletter(freshText, payee, senderAddress)) {
+            if (!explicitBilling || BillDetails.hasPromotionalTop(freshText)) return emptyList()
+        }
+
         val key = KEY.find(freshText)?.groupValues?.get(1)?.takeIf {
             '@' in it || it.length == 36 || it.count(Char::isDigit) in setOf(11, 14) ||
                 (it.startsWith('+') && it.count(Char::isDigit) in 10..15)
         }
+        val requestScope = if (isEmail && key == null) freshText.take(1500) else freshText
+        if (!allowTextRequest || !PAYMENT_REQUEST.containsMatchIn(requestScope)) return emptyList()
         if (key == null && textValue == null) return emptyList()
         return listOf(
             Bill(
@@ -193,6 +243,17 @@ object Bills {
             ),
         )
     }
+
+    private fun resolveDueDate(day: Int, month: Int, explicitYear: Int?, today: LocalDate): LocalDate? =
+        if (explicitYear != null) {
+            runCatching { LocalDate.of(explicitYear, month, day) }.getOrNull()
+        } else {
+            // "Vencimento 05/01" recebido em dezembro vira janeiro do ano seguinte.
+            runCatching {
+                val candidate = LocalDate.of(today.year, month, day)
+                if (candidate.isBefore(today.minusDays(60))) candidate.plusYears(1) else candidate
+            }.getOrNull()
+        }
 
     private fun file(context: Context) = File(context.filesDir, "bills.json")
 
@@ -217,13 +278,27 @@ object Bills {
                     beneficiary = it.optString("beneficiary").ifBlank { null },
                     institution = it.optString("institution").ifBlank { null },
                     note = it.optString("note").ifBlank { null },
+                    dismissed = it.optBoolean("dismissed", false),
+                    paidAt = it.optLong("paidAt", 0L).takeIf { ts -> ts > 0L },
                 )
             }.getOrNull()
         }
     }
 
     @Synchronized
-    fun all(context: Context): List<Bill> = runCatching { stored(context).filterNot { it.paid } }.getOrDefault(emptyList())
+    fun all(context: Context): List<Bill> =
+        runCatching { stored(context).filterNot { it.paid || it.dismissed } }.getOrDefault(emptyList())
+
+    /** Contas pagas (mais recentes primeiro), preservadas na memória de gastos por 400 dias. */
+    @Synchronized
+    fun paidHistory(context: Context): List<Bill> = runCatching {
+        stored(context).filter { it.paid && !it.dismissed }.sortedByDescending { it.paidAt ?: it.addedAt }
+    }.getOrDefault(emptyList())
+
+    /** Todas as contas abertas e pagas (exclui apenas as ignoradas pelo usuário). */
+    @Synchronized
+    fun allWithHistory(context: Context): List<Bill> =
+        runCatching { stored(context).filterNot { it.dismissed } }.getOrDefault(emptyList())
 
     private fun sameBill(existing: Bill, candidate: Bill): Boolean {
         val candidateUnique = if (candidate.kind == "boleto" || candidate.kind == "pix") candidate.code else ""
@@ -234,31 +309,39 @@ object Bills {
         if (candidateUnique.isNotBlank() && existingUnique.isNotBlank()) return false
         if (existing.kind != candidate.kind) return false
         if (candidate.sourceId != null && candidate.sourceId == existing.sourceId) return true
-        return !existing.paid && existing.payee.equals(candidate.payee, ignoreCase = true) &&
+        return !existing.paid && !existing.dismissed && existing.payee.equals(candidate.payee, ignoreCase = true) &&
             existing.title == candidate.title && existing.value == candidate.value && existing.due == candidate.due &&
             existing.code == candidate.code && candidate.addedAt - existing.addedAt in 0..86_400_000L
     }
 
     data class Scan(val matched: Boolean, val fresh: List<Bill>)
 
-    /** Conta já paga permanece identificável para que reprocessar a mensagem não a reabra. */
+    /** Registra contas já validadas evitando duplicatas e sem reabrir contas pagas ou ignoradas. */
     @Synchronized
+    fun recordDetected(context: Context, detected: List<Bill>, receivedAt: Long, sourceId: String?): Scan {
+        if (detected.isEmpty()) return Scan(false, emptyList())
+        val current = stored(context)
+        val stamped = detected.map { it.copy(addedAt = receivedAt, sourceId = sourceId) }
+        val fresh = stamped.filter { bill -> current.none { sameBill(it, bill) } }
+        if (fresh.isNotEmpty()) save(context, current + fresh)
+        return Scan(true, fresh)
+    }
+
+    /** Conta já paga ou ignorada permanece identificável para que reprocessar a mensagem não a reabra. */
     fun scan(
         context: Context, text: String, payee: String, receivedAt: Long, sourceId: String?, allowTextRequest: Boolean,
+        isEmail: Boolean = false, isBulk: Boolean = false, senderAddress: String? = null,
     ): Scan {
-        val today = java.time.Instant.ofEpochMilli(receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-        val current = stored(context)
-        val detected = find(text, payee, today, allowTextRequest).map { it.copy(addedAt = receivedAt, sourceId = sourceId) }
-        val fresh = detected.filter { bill -> current.none { sameBill(it, bill) } }
-        if (fresh.isNotEmpty()) save(context, current + fresh)
-        return Scan(detected.isNotEmpty(), fresh)
+        val today = Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault()).toLocalDate()
+        val detected = find(text, payee, today, allowTextRequest, isEmail = isEmail, isBulk = isBulk, senderAddress = senderAddress)
+        return recordDetected(context, detected, receivedAt, sourceId)
     }
 
     @Synchronized
     fun add(context: Context, bill: Bill) {
         val current = stored(context)
         val prior = current.firstOrNull { sameBill(it, bill) }
-        if (prior?.paid == true) return
+        if (prior?.paid == true || prior?.dismissed == true) return
         val merged = if (prior != null) {
             bill.copy(
                 id = prior.id,
@@ -272,8 +355,257 @@ object Bills {
         save(context, current.filterNot { it.id == prior?.id } + merged)
     }
 
+    /** Marca como paga e preserva na memória de gastos (data do pagamento = [paidAt]). */
     @Synchronized
-    fun remove(context: Context, id: String) = save(context, stored(context).map { if (it.id == id) it.copy(paid = true) else it })
+    fun markPaid(context: Context, id: String, paidAt: Long = System.currentTimeMillis()): Bill? {
+        val current = stored(context)
+        val target = current.firstOrNull { it.id == id } ?: return null
+        val updated = target.copy(paid = true, dismissed = false, paidAt = paidAt)
+        save(context, current.map { if (it.id == id) updated else it })
+        return updated
+    }
+
+    /** Ignora uma conta/falso positivo: some da lista, nunca entra nos gastos e não reabre no reprocessamento. */
+    @Synchronized
+    fun dismiss(context: Context, id: String): Bill? {
+        val current = stored(context)
+        val target = current.firstOrNull { it.id == id } ?: return null
+        val updated = target.copy(dismissed = true, paid = false, paidAt = null)
+        save(context, current.map { if (it.id == id) updated else it })
+        return updated
+    }
+
+    /** Registra manualmente um pagamento/gasto via conversa ou voz (ou quita uma conta aberta correspondente). */
+    @Synchronized
+    fun recordManualPaid(
+        context: Context,
+        payee: String,
+        value: String?,
+        paidDate: LocalDate = LocalDate.now(),
+        note: String? = null,
+    ): Bill {
+        val current = stored(context)
+        val q = BillDetails.norm(payee)
+        val paidMillis = paidDate.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val match = current.firstOrNull { b ->
+            !b.paid && !b.dismissed && q.isNotBlank() && (
+                BillDetails.norm(displayName(b)).contains(q) ||
+                    BillDetails.norm(b.payee).contains(q) ||
+                    q.contains(BillDetails.norm(displayName(b)).takeIf { it.length >= 3 } ?: "\u0000")
+                )
+        }
+        if (match != null) {
+            val normalizedValue = value?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+                parseAmount(raw)?.let(::formatAmount) ?: raw
+            }
+            val updated = match.copy(
+                paid = true,
+                dismissed = false,
+                paidAt = paidMillis,
+                value = normalizedValue ?: match.value,
+                note = note?.trim()?.takeIf { it.isNotBlank() } ?: match.note,
+            )
+            save(context, current.map { if (it.id == match.id) updated else it })
+            return updated
+        }
+        val formattedValue = value?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            parseAmount(raw)?.let(::formatAmount) ?: raw
+        }
+        val created = Bill(
+            payee = payee.trim().ifBlank { "Gasto" },
+            value = formattedValue,
+            due = paidDate,
+            code = "",
+            kind = "payment",
+            addedAt = paidMillis,
+            title = payee.trim().ifBlank { "Gasto" }.replaceFirstChar { it.uppercase() },
+            paid = true,
+            dismissed = false,
+            paidAt = paidMillis,
+            note = note?.trim()?.takeIf { it.isNotBlank() },
+        )
+        save(context, current + created)
+        return created
+    }
+
+    /** Remove definitivamente um registro do histórico de gastos (ex.: marcado como pago por engano). */
+    @Synchronized
+    fun deleteFromHistory(context: Context, id: String) {
+        save(context, stored(context).filterNot { it.id == id })
+    }
+
+    @Synchronized
+    fun remove(context: Context, id: String) {
+        markPaid(context, id)
+    }
+
+    // ---------- Memória de gastos ----------
+
+    fun parseAmount(value: String?): BigDecimal? {
+        if (value.isNullOrBlank()) return null
+        val match = AMOUNT_DIGITS.find(value.replace("R$", "", ignoreCase = true).trim()) ?: return null
+        val raw = match.groupValues[1]
+        val normalized = when {
+            ',' in raw && '.' in raw -> raw.replace(".", "").replace(',', '.')
+            ',' in raw -> raw.replace(',', '.')
+            '.' in raw && raw.substringAfterLast('.').length == 3 -> raw.replace(".", "")
+            else -> raw
+        }
+        return normalized.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+    }
+
+    fun formatAmount(amount: BigDecimal): String = "R$ " + moneyFormat.get()!!.format(amount)
+
+    private fun billPaidDate(b: Bill, zone: ZoneId): LocalDate =
+        Instant.ofEpochMilli(b.paidAt ?: b.addedAt).atZone(zone).toLocalDate()
+
+    private fun sumAmounts(bills: List<Bill>): BigDecimal =
+        bills.mapNotNull { parseAmount(it.value) }.fold(BigDecimal.ZERO) { acc, v -> acc.add(v) }
+
+    fun spendingPromptBlock(context: Context, today: LocalDate = LocalDate.now()): String =
+        spendingPromptBlock(allWithHistory(context), today)
+
+    internal fun spendingPromptBlock(
+        allBills: List<Bill>,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val relevant = allBills.filterNot { it.dismissed }
+        val paid = relevant.filter { it.paid }.sortedByDescending { it.paidAt ?: it.addedAt }
+        val open = relevant.filterNot { it.paid }.sortedBy { it.due ?: LocalDate.MAX }
+        if (paid.isEmpty() && open.isEmpty()) return ""
+
+        val thisMonth = YearMonth.from(today)
+        val prevMonth = thisMonth.minusMonths(1)
+        val paidThisMonth = paid.filter { YearMonth.from(billPaidDate(it, zone)) == thisMonth }
+        val paidPrevMonth = paid.filter { YearMonth.from(billPaidDate(it, zone)) == prevMonth }
+        val paidLast7 = paid.filter { !billPaidDate(it, zone).isBefore(today.minusDays(6)) && !billPaidDate(it, zone).isAfter(today) }
+        val paidThisYear = paid.filter { billPaidDate(it, zone).year == today.year }
+
+        val monthName = thisMonth.month.getDisplayName(TextStyle.FULL, ptBr)
+        val prevMonthName = prevMonth.month.getDisplayName(TextStyle.FULL, ptBr)
+
+        return buildString {
+            appendLine("Resumo financeiro (contas pagas e a pagar registradas pelo usuário):")
+            appendLine("- Total pago em $monthName/${thisMonth.year}: ${formatAmount(sumAmounts(paidThisMonth))} (${paidThisMonth.size} pagamento(s))")
+            if (paidPrevMonth.isNotEmpty()) {
+                appendLine("- Total pago em $prevMonthName/${prevMonth.year}: ${formatAmount(sumAmounts(paidPrevMonth))} (${paidPrevMonth.size} pagamento(s))")
+            }
+            if (paidLast7.isNotEmpty()) {
+                appendLine("- Total pago nos últimos 7 dias: ${formatAmount(sumAmounts(paidLast7))} (${paidLast7.size} pagamento(s))")
+            }
+            if (paidThisYear.isNotEmpty()) {
+                appendLine("- Total pago em ${today.year}: ${formatAmount(sumAmounts(paidThisYear))} (${paidThisYear.size} pagamento(s))")
+            }
+            if (paid.isNotEmpty()) {
+                appendLine("Pagamentos registrados (mais recentes primeiro):")
+                paid.take(30).forEach { b ->
+                    val d = billPaidDate(b, zone).format(PRECISION)
+                    val v = b.value ?: "valor não informado"
+                    val n = b.note?.takeIf { it.isNotBlank() && !it.equals(displayName(b), ignoreCase = true) }?.let { " · ${it.take(40)}" }.orEmpty()
+                    appendLine("- $d · ${displayName(b)} · $v$n")
+                }
+            }
+            if (open.isNotEmpty()) {
+                appendLine("Contas ainda em aberto: ${open.size} (${formatAmount(sumAmounts(open))} com valor identificado)")
+                open.take(15).forEach { b ->
+                    appendLine("- ${displayName(b)} · ${b.value ?: "sem valor"} · ${dueStatus(b.due, today)}")
+                }
+            }
+        }
+    }
+
+    private val SPENDING_QUESTION = Regex(
+        "\\b(?:quanto\\s+(?:eu\\s+|a\\s+gente\\s+)?(?:gastei|gastamos|paguei|pagamos|foi\\s+gasto|foi\\s+pago)|" +
+            "total\\s+(?:gasto|pago)|contas\\s+pagas|o\\s+que\\s+(?:eu\\s+|a\\s+gente\\s+)?paguei|" +
+            "gastos\\s+(?:do|de|no|na|deste|esse|desse|esta|essa)|meus\\s+gastos|nossos\\s+gastos|" +
+            "despesas\\s+(?:do|de|no|deste|esse))\\b",
+    )
+
+    private val SPENDING_STOPWORDS = setOf(
+        "quanto", "gastei", "gastamos", "gasto", "gastos", "paguei", "pagamos", "pago", "paga", "pagas",
+        "total", "contas", "conta", "despesa", "despesas", "esse", "este", "deste", "desse", "mes",
+        "anterior", "passado", "passada", "ultimo", "ultima", "ultimos", "semana", "ano", "hoje",
+        "ontem", "foi", "que", "com", "para", "pra", "por", "meu", "meus", "nosso", "nossos", "gente",
+        "no", "na", "do", "da", "de", "em", "os", "as", "o", "a",
+    )
+
+    /** Resposta direta e exata (sem IA) para perguntas como "quanto gastamos esse mês?" ou "quanto paguei de luz?". */
+    internal fun spendingAnswerOffline(
+        allBills: List<Bill>,
+        question: String,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String? {
+        val q = BillDetails.norm(question)
+        if (!SPENDING_QUESTION.containsMatchIn(q)) return null
+        val paid = allBills.filter { it.paid && !it.dismissed }.sortedByDescending { it.paidAt ?: it.addedAt }
+        if (paid.isEmpty()) return "Ainda não há pagamentos salvos na memória de gastos."
+
+        val mentionedMonth = MONTH_MAP.entries.firstOrNull { (name, _) ->
+            name.length >= 4 && Regex("\\b$name\\b").containsMatchIn(q)
+        }?.value
+
+        val (periodLabel, byPeriod) = when {
+            mentionedMonth != null -> {
+                val yr = if (mentionedMonth > today.monthValue) today.year - 1 else today.year
+                val ym = YearMonth.of(yr, mentionedMonth)
+                val label = "em ${ym.month.getDisplayName(TextStyle.FULL, ptBr)}/${ym.year}"
+                label to paid.filter { YearMonth.from(billPaidDate(it, zone)) == ym }
+            }
+            Regex("\\b(?:mes\\s+passado|mes\\s+anterior|ultimo\\s+mes)\\b").containsMatchIn(q) -> {
+                val ym = YearMonth.from(today).minusMonths(1)
+                val label = "em ${ym.month.getDisplayName(TextStyle.FULL, ptBr)}/${ym.year}"
+                label to paid.filter { YearMonth.from(billPaidDate(it, zone)) == ym }
+            }
+            Regex("\\b(?:semana|7\\s+dias|ultimos\\s+dias)\\b").containsMatchIn(q) -> {
+                "nos últimos 7 dias" to paid.filter {
+                    val d = billPaidDate(it, zone)
+                    !d.isBefore(today.minusDays(6)) && !d.isAfter(today)
+                }
+            }
+            Regex("\\b(?:esse\\s+ano|este\\s+ano|no\\s+ano|neste\\s+ano)\\b").containsMatchIn(q) -> {
+                "em ${today.year}" to paid.filter { billPaidDate(it, zone).year == today.year }
+            }
+            else -> {
+                val ym = YearMonth.from(today)
+                val label = "em ${ym.month.getDisplayName(TextStyle.FULL, ptBr)}/${ym.year}"
+                label to paid.filter { YearMonth.from(billPaidDate(it, zone)) == ym }
+            }
+        }
+
+        val keywords = q.split(Regex("[^a-z0-9]+")).filter { w ->
+            w.length >= 3 && w !in SPENDING_STOPWORDS && w !in MONTH_MAP.keys
+        }
+        val filtered = if (keywords.isEmpty()) byPeriod else {
+            val base = if (mentionedMonth != null || Regex("\\b(?:mes|semana|ano)\\b").containsMatchIn(q)) byPeriod else paid
+            base.filter { b ->
+                val hay = BillDetails.norm("${displayName(b)} ${b.payee} ${b.note.orEmpty()}")
+                keywords.all { it in hay }
+            }
+        }
+
+        val scope = if (keywords.isNotEmpty() && mentionedMonth == null && !Regex("\\b(?:mes|semana|ano)\\b").containsMatchIn(q)) {
+            "com \"${keywords.joinToString(" ")}\""
+        } else if (keywords.isNotEmpty()) {
+            "$periodLabel com \"${keywords.joinToString(" ")}\""
+        } else {
+            periodLabel
+        }
+
+        if (filtered.isEmpty()) return "Não encontrei pagamentos registrados $scope."
+        val total = sumAmounts(filtered)
+        val withoutValue = filtered.count { parseAmount(it.value) == null }
+        val extraNote = if (withoutValue > 0) " (+ $withoutValue sem valor informado)" else ""
+        return buildString {
+            append("💸 Total pago $scope: ${formatAmount(total)}$extraNote (${filtered.size} ")
+            append(if (filtered.size == 1) "conta)." else "contas).")
+            filtered.take(8).forEach { b ->
+                append("\n• ${billPaidDate(b, zone).format(SHORT_DUE)} · ${displayName(b)} · ${b.value ?: "sem valor"}")
+            }
+            if (filtered.size > 8) append("\n• … e mais ${filtered.size - 8}")
+        }
+    }
 
     fun isPix(bill: Bill): Boolean = bill.kind == "pix" || bill.kind == "pix_key"
     fun hasPix(bill: Bill): Boolean = isPix(bill) || bill.pixCode.isNotBlank()
@@ -347,13 +679,25 @@ object Bills {
             append("\n").append(dueStatus(b.due).replaceFirstChar { it.uppercase() })
             subtitle(b)?.let { append("\n").append(it) }
         }
-        Notify.post(context, "bills", "Contas a pagar", b.id.hashCode(), heading, body, copyActions(b))
+        val actions = copyActions(b) + listOf(
+            QuickAction(QuickAction.PAY_BILL, "✓ Paga", b.id),
+            QuickAction(QuickAction.DISMISS_BILL, "✕ Ignorar", b.id),
+        )
+        Notify.post(context, "bills", "Contas a pagar", b.id.hashCode(), heading, body, actions)
     }
 
     private fun save(context: Context, list: List<Bill>) {
-        // Mantém contas pagas por 90 dias para evitar reabrir o mesmo boleto sem crescer o arquivo indefinidamente.
-        val paidCutoff = System.currentTimeMillis() - 90L * 86_400_000L
-        val pruned = list.filter { !it.paid || it.addedAt >= paidCutoff }
+        // Mantém contas pagas por 400 dias (memória de gastos) e ignoradas por 90 dias (evita reabrir falsos positivos).
+        val now = System.currentTimeMillis()
+        val paidCutoff = now - 400L * 86_400_000L
+        val dismissedCutoff = now - 90L * 86_400_000L
+        val pruned = list.filter {
+            when {
+                it.dismissed -> it.addedAt >= dismissedCutoff
+                it.paid -> (it.paidAt ?: it.addedAt) >= paidCutoff
+                else -> true
+            }
+        }
         val data = JSONArray().apply {
             pruned.forEach {
                 put(
@@ -371,7 +715,9 @@ object Bills {
                         .put("pixCode", it.pixCode)
                         .put("beneficiary", it.beneficiary ?: "")
                         .put("institution", it.institution ?: "")
-                        .put("note", it.note ?: ""),
+                        .put("note", it.note ?: "")
+                        .put("dismissed", it.dismissed)
+                        .put("paidAt", it.paidAt ?: 0L),
                 )
             }
         }.toString()

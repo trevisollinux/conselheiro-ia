@@ -554,6 +554,22 @@ class ConfirmActivity : ComponentActivity() {
                                     OutlinedButton(onClick = { QuickActions.launch(this@ConfirmActivity, action) }) { Text(action.label) }
                                 }
                             }
+                            TextButton(onClick = {
+                                Bills.markPaid(this@ConfirmActivity, b.id)
+                                RefreshWorker.runNow(this@ConfirmActivity)
+                                Toast.makeText(
+                                    this@ConfirmActivity,
+                                    "✓ Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                finish()
+                            }) { Text("✓ Marcar como paga", color = MaterialTheme.colorScheme.primary) }
+                            TextButton(onClick = {
+                                Bills.dismiss(this@ConfirmActivity, b.id)
+                                RefreshWorker.runNow(this@ConfirmActivity)
+                                Toast.makeText(this@ConfirmActivity, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                                finish()
+                            }) { Text("✕ Ignorar (não é conta)", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                     }
                 }

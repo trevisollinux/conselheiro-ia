@@ -19,7 +19,10 @@ class GeminiLiveTest {
         val locked = names(personal = false)
         assertEquals(setOf("consultar_previsao", GeminiLiveTools.END), locked)
         assertEquals(
-            locked + setOf("consultar_agenda", "buscar_mensagens", "criar_evento", "criar_tarefa", "guardar_memoria"),
+            locked + setOf(
+                "consultar_agenda", "buscar_mensagens", "criar_evento", "criar_tarefa",
+                "guardar_memoria", "consultar_gastos", "registrar_pagamento",
+            ),
             names(personal = true),
         )
     }

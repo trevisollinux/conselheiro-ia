@@ -1,6 +1,7 @@
 package com.trevisolli.agendawidget.ui
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -216,9 +217,19 @@ internal fun TodayTab(
                                     )
                                 }) { Text("⏰ Lembrar") }
                                 TextButton(onClick = {
-                                    Bills.remove(context, b.id)
+                                    Bills.markPaid(context, b.id)
+                                    Toast.makeText(
+                                        context,
+                                        "✓ Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                     onListsChanged(false)
                                 }) { Text("✓ Paga", color = MaterialTheme.colorScheme.primary) }
+                                TextButton(onClick = {
+                                    Bills.dismiss(context, b.id)
+                                    Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                                    onListsChanged(false)
+                                }) { Text("✕ Ignorar", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }

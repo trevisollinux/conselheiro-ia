@@ -63,6 +63,7 @@ object Assistant {
         data class Forget(val about: String) : Action()
         data class Reply(val to: String, val text: String) : Action()
         data class Bill(val payee: String, val value: String?, val due: LocalDate?, val code: String?) : Action()
+        data class PayBill(val payee: String, val value: String?, val date: LocalDate?, val note: String?) : Action()
         data class SavePlace(val name: String) : Action()
     }
 
@@ -242,8 +243,8 @@ object Assistant {
             }.getOrNull()
             if (step2 != null) {
                 val safeActions = step2.actions.filterNot {
-                    it is Action.ReadEmail || it is Action.Bill || it is Action.Remember ||
-                        it is Action.Forget || it is Action.Edit || it is Action.Complete
+                    it is Action.ReadEmail || it is Action.Bill || it is Action.PayBill ||
+                        it is Action.Remember || it is Action.Forget || it is Action.Edit || it is Action.Complete
                 }
                 plan = step2.copy(actions = safeActions, heard = plan.heard ?: step2.heard)
             }
@@ -304,6 +305,10 @@ object Assistant {
                             CalendarWriter.insert(context, title, a.due, null, 60, a.code)?.let { undo += Undo(Undo.EVENT, it.toString()) }
                         }
                         done += "💸 ${Bills.label(b)}"
+                    }
+                    is Action.PayBill -> {
+                        val saved = Bills.recordManualPaid(context, a.payee, a.value, a.date ?: LocalDate.now(), a.note)
+                        done += "💸 Salvo na memória de gastos: ${Bills.displayName(saved)}" + (saved.value?.let { " · $it" } ?: "")
                     }
                     is Action.RemindAt -> {
                         // Nome genérico ("mercado") só vale se já foi salvo; endereço ou nome composto dá para procurar no mapa.
@@ -599,8 +604,9 @@ object Assistant {
         return Plan("Lista criada!", listOf(Action.Task(name, null, null, subtasks = itens.take(40))))
     }
 
-    /** Sem IA, pergunta sobre algo guardado na memória responde pela memória (exceto perguntas de agenda/data). */
+    /** Sem IA, pergunta sobre gastos ou algo guardado na memória responde diretamente (exceto perguntas de agenda/data). */
     private fun rulesPlanCtx(context: Context, text: String, items: List<AgendaItem>): Plan {
+        Bills.spendingAnswerOffline(Bills.allWithHistory(context), text)?.let { return Plan(it, emptyList()) }
         val n = norm(text)
         if (ASK.containsMatchIn(n) && RuleParser.parse(text).date == null) {
             Memory.search(context, text)?.let { return Plan("🧠 ${it.text}", emptyList()) }
@@ -676,7 +682,10 @@ object Assistant {
             "{\"type\":\"save_place\",\"name\": nome para o lugar onde a pessoa está agora}; " +
             "{\"type\":\"remember\",\"fact\": fato a guardar}; {\"type\":\"forget\",\"about\": o que esquecer}; " +
             "{\"type\":\"reply\",\"to\": nome de quem mandou a mensagem,\"text\": a resposta pronta}; " +
-            "{\"type\":\"bill\",\"payee\": a quem pagar,\"value\": \"R$ 0,00\" ou null,\"due\": \"YYYY-MM-DD\" ou null,\"code\": linha digitável ou PIX copia e cola, ou null}. " +
+            "{\"type\":\"bill\",\"payee\": a quem pagar,\"value\": \"R$ 0,00\" ou null,\"due\": \"YYYY-MM-DD\" ou null,\"code\": linha digitável ou PIX copia e cola, ou null}; " +
+            "{\"type\":\"pay_bill\",\"payee\": nome da conta ou local pago,\"value\": \"R$ 0,00\" ou null,\"date\": \"YYYY-MM-DD\" ou null,\"note\": descrição opcional ou null}. " +
+            "\"paguei o Mercado Pago\"/\"já paguei a luz de 140 reais\"/\"gastei 85 no mercado\" = pay_bill. " +
+            "Perguntas sobre quanto gastou, contas pagas ou quanto falta pagar: responda usando EXATAMENTE os totais e a lista de <memoria_gastos> e deixe actions vazio. " +
             "\"lembra que…\"/\"anota que…\" (um fato, não uma tarefa) = remember; perguntas sobre fatos guardados: responda pela memória. " +
             "\"responde a Helena que sim\" = reply (use as mensagens recebidas para entender o contexto). " +
             "Promessas e combinados (\"fiquei de mandar o orçamento pro João até sexta\") = create_task com o prazo. " +
@@ -711,7 +720,11 @@ object Assistant {
     )
 
     private val MESSAGE_CONTEXT_HINT = Regex(
-        "\\b(e-?mail|gmail|outlook|caixa|mensage[mn]s?|whats|zap|telegram|notifica|chegou|mandou|enviou|escreveu|responde|responder|boleto|conta|pix|fatura|rastreio|encomenda)\\b",
+        "\\b(e-?mail|gmail|outlook|caixa|mensage[mn]s?|whats|zap|telegram|notifica|chegou|mandou|enviou|escreveu|responde|responder|boleto|conta|pix|fatura|rastreio|encomenda|gast\\w*|pagu\\w*|pago|paga|despesa|quanto)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SPENDING_HINT = Regex(
+        "\\b(gast\\w*|pagu\\w*|pago|paga|pagos|pagas|conta|contas|fatura|boleto|pix|despesa|dinheiro|quanto)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val FREE_SLOTS_HINT = Regex("\\b(livre|hor[aá]rio vago|encaixar|dispon[ií]vel|tarde livre|manh[aã] livre)\\b", RegexOption.IGNORE_CASE)
@@ -762,6 +775,13 @@ object Assistant {
                 if (MailSource.configured(context)) append("E-mail (IMAP): ${MailSource.statusLine(context)}\n")
             }
             append(Memory.promptBlock(context))
+            val includeSpending = !quickVoice || conversational || SPENDING_HINT.containsMatchIn(text)
+            if (includeSpending) {
+                val spendingBlock = Bills.spendingPromptBlock(context, today)
+                if (spendingBlock.isNotBlank()) {
+                    append("<memoria_gastos>\n").append(spendingBlock.replace("</memoria_gastos>", "")).append("</memoria_gastos>\n")
+                }
+            }
             if (!quickVoice || FREE_SLOTS_HINT.containsMatchIn(text)) append(Slots.freeBlock(items))
             if (extra != null) {
                 append("<resultado_busca_referencia>\n")
@@ -880,6 +900,16 @@ object Assistant {
                         a.optStr("value").takeIf { it.isNotBlank() },
                         due,
                         cleanCode.takeIf { it.length >= 20 },
+                    )
+                    continue
+                }
+                "pay_bill" -> {
+                    val paidDate = a.optStr("date").takeIf { it.length == 10 }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    actions += Action.PayBill(
+                        a.optStr("payee").trim().ifBlank { "Gasto" },
+                        a.optStr("value").takeIf { it.isNotBlank() },
+                        paidDate,
+                        a.optStr("note").takeIf { it.isNotBlank() },
                     )
                     continue
                 }

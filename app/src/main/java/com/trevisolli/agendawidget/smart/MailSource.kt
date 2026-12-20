@@ -273,9 +273,24 @@ object MailSource {
                         val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
                         if (!initial || receivedAt >= since) {
                             try {
-                                val sender = (message.from?.firstOrNull() as? InternetAddress)?.let {
-                                    it.personal ?: it.address
+                                val firstFrom = message.from?.firstOrNull() as? InternetAddress
+                                val senderAddress = firstFrom?.address?.trim()?.takeIf { it.isNotBlank() }
+                                val sender = firstFrom?.let {
+                                    it.personal?.takeIf { p -> p.isNotBlank() } ?: it.address
                                 }.orEmpty()
+                                val isBulkHeader = runCatching {
+                                    val unsub = !message.getHeader("List-Unsubscribe").isNullOrEmpty() ||
+                                        !message.getHeader("List-Unsubscribe-Post").isNullOrEmpty() ||
+                                        !message.getHeader("List-Id").isNullOrEmpty()
+                                    val prec = message.getHeader("Precedence").orEmpty().any { h ->
+                                        val v = h.lowercase()
+                                        "bulk" in v || "list" in v || "junk" in v
+                                    }
+                                    val autoSub = message.getHeader("Auto-Submitted").orEmpty().any { h ->
+                                        h.trim().lowercase().let { it.isNotBlank() && it != "no" }
+                                    }
+                                    unsub || prec || autoSub
+                                }.getOrDefault(false)
                                 val subject = message.subject.orEmpty().trim()
                                 val msgText = text(message).trim()
                                 val pdfText = pdfAttachmentsText(context, message, subject, msgText).trim()
@@ -287,7 +302,11 @@ object MailSource {
                                 val sourceId = "imap:" + java.util.UUID.nameUUIDFromBytes("$account:$uidValidity:$uid".toByteArray())
                                 if (!stillConnected()) return processed
                                 if (body.isNotBlank()) {
-                                    Intake.process(context, origin(account), sender, body, isEmail = true, sourceId = sourceId, receivedAt = receivedAt)
+                                    Intake.process(
+                                        context, origin(account), sender, body,
+                                        isEmail = true, sourceId = sourceId, receivedAt = receivedAt,
+                                        senderAddress = senderAddress, isBulkHeader = isBulkHeader,
+                                    )
                                 } else {
                                     NotifLog.add(context, origin(account), "", "e-mail sem texto legível")
                                 }

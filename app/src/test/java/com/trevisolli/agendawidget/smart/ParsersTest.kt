@@ -333,3 +333,145 @@ class ConfiabilidadeFase1Test {
         }
     }
 }
+
+/** Filtro de promoções/newsletters dos prints reais e memória de gastos (contas pagas vs ignoradas). */
+class FiltroContasEMemoriaGastosTest {
+    private val today = LocalDate.of(2026, 12, 19)
+    private val zone = java.time.ZoneId.of("America/Sao_Paulo")
+
+    @Test fun promocoesNewslettersEAvisosDePrecoNaoViramConta() {
+        // Alura (promoção com "cobrança anual" e "cancelar inscrição")
+        assertTrue(
+            Bills.find(
+                "⏳ Última chance de 2026: a Cyber Sprint acaba hoje.\nCobrança anual de R$ 97,60. Cancelar inscrição.",
+                "Laura | Alura",
+                today,
+                isEmail = true,
+                isBulk = true,
+            ).isEmpty(),
+        )
+        // HBO Max (aviso de reajuste de preço)
+        assertTrue(
+            Bills.find(
+                "Aviso importante sobre o preço da sua assinatura\nO novo valor será R$ 334,80/ano. Vencimento automático.",
+                "HBO Max",
+                today,
+                isEmail = true,
+            ).isEmpty(),
+        )
+        // News Sindpd (artigo informativo em 3ª pessoa)
+        assertTrue(
+            Bills.find(
+                "Saiba quando a empresa precisa pagar a 2ª parcela do 13\nMulta de R$ 10 por atraso.",
+                "News Sindpd",
+                today,
+                isEmail = true,
+            ).isEmpty(),
+        )
+        // Folha de S.Paulo (propaganda de assinatura)
+        assertTrue(
+            Bills.find(
+                "Receba em casa a cobertura diária dos temas mais relevantes\nAssine agora por R$ 144,90 com vencimento mensal.",
+                "Folha de S.Paulo",
+                today,
+                isEmail = true,
+            ).isEmpty(),
+        )
+        // Intercept Brasil (newsletter jornalística)
+        assertTrue(
+            Bills.find(
+                "Senador Van Hattem radicaliza crianças e adolescentes\nCusto de R$ 5.389,20. Leia na íntegra. Cancelar inscrição.",
+                "Vinícius Madureira | Intercept Brasil",
+                today,
+                isEmail = true,
+                isBulk = true,
+            ).isEmpty(),
+        )
+        // LinkedIn
+        assertTrue(
+            Bills.find(
+                "Tiago Henrique Bona via LinkedIn\nPagar R$ 1.200,00 em cursos. Vence em 25/12.",
+                "Tiago Henrique Bona via LinkedIn",
+                today,
+                isEmail = true,
+            ).isEmpty(),
+        )
+        // Propaganda no WhatsApp
+        assertTrue(
+            Bills.find(
+                "Promoção imperdível! Última chance só hoje de R$ 200 por apenas R$ 99,90, vencimento do cupom 20/12",
+                "Loja Online",
+                today,
+                isEmail = false,
+            ).isEmpty(),
+        )
+        // Newsletters / redes sociais bloqueadas também na triagem de sugestões
+        assertTrue(BillDetails.isPromotionalOrNewsletter("Pioneira diretora húngara, um dos maiores nomes do cinema", "FILMICCA | Newsletter"))
+        assertTrue(NotificationWatcher.AUTOMATED.containsMatchIn("tiago henrique bona via linkedin"))
+    }
+
+    @Test fun faturaRealECobrancaWhatsAppContinuamDetectadas() {
+        // Mercado Pago com mês por extenso e header de disparo em massa (isBulk = true)
+        val mp = Bills.find(
+            "Pague seu cartão, a fatura vence em 17/dezembro\nValor total R$ 116,20\nCancelar inscrição.",
+            "Mercado Pago",
+            today,
+            isEmail = true,
+            isBulk = true,
+        ).single()
+        assertEquals("R$ 116,20", mp.value)
+        assertEquals(LocalDate.of(2026, 12, 17), mp.due)
+
+        // Boleto FEBRABAN real enviado em e-mail em massa
+        val linha = "34191.79001 01043.510047 91020.150008 9 16560000064280"
+        val bol = Bills.find(
+            "Segue seu boleto:\n$linha\nCancelar inscrição.",
+            "Administradora",
+            LocalDate.of(2026, 12, 5),
+            isEmail = true,
+            isBulk = true,
+        ).single()
+        assertEquals("boleto", bol.kind)
+        assertEquals("R$ 642,80", bol.value)
+
+        // Cobranças diretas no WhatsApp
+        assertEquals(1, Bills.find("Consegue me pagar R$ 80,00 até sexta?", "Amigo", today).size)
+        assertEquals(1, Bills.find("Pagar creche R$ 350,00", "Tesouraria", today).size)
+    }
+
+    @Test fun memoriaDeGastosSomaPagasIgnoraDescartadasERespondeOffline() {
+        assertEquals(java.math.BigDecimal("1234.56"), Bills.parseAmount("R$ 1.234,56"))
+        assertEquals(java.math.BigDecimal("10"), Bills.parseAmount("R$ 10"))
+        assertEquals(java.math.BigDecimal("116.20"), Bills.parseAmount("R$ 116,20"))
+        assertEquals("R$ 1.234,56", Bills.formatAmount(java.math.BigDecimal("1234.56")))
+
+        val dec10 = LocalDate.of(2026, 12, 10).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        val dec18 = LocalDate.of(2026, 12, 18).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        val nov15 = LocalDate.of(2026, 11, 15).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+
+        val all = listOf(
+            Bills.Bill(payee = "Mercado Pago", value = "R$ 116,20", due = null, code = "", kind = "payment", paid = true, paidAt = dec18, addedAt = dec18),
+            Bills.Bill(payee = "Enel", value = "R$ 183,80", due = null, code = "", kind = "boleto", paid = true, paidAt = dec10, addedAt = dec10),
+            Bills.Bill(payee = "Alura Promo", value = "R$ 97,60", due = null, code = "", kind = "payment", dismissed = true, addedAt = dec18),
+            Bills.Bill(payee = "Internet", value = "R$ 120,00", due = null, code = "", kind = "boleto", paid = true, paidAt = nov15, addedAt = nov15),
+            Bills.Bill(payee = "Condomínio", value = "R$ 500,00", due = LocalDate.of(2026, 12, 22), code = "", kind = "boleto", paid = false, addedAt = dec18),
+        )
+
+        val block = Bills.spendingPromptBlock(all, today, zone)
+        assertTrue(block.contains("R$ 300,00")) // 116,20 + 183,80 (Alura ignorada NÃO entra!)
+        assertTrue(block.contains("R$ 120,00")) // mês anterior
+        assertTrue(block.contains("Condomínio")) // conta aberta
+        assertFalse(block.contains("Alura Promo")) // nunca aparece na memória de gastos
+
+        val monthAns = Bills.spendingAnswerOffline(all, "quanto gastamos esse mês?", today, zone)!!
+        assertTrue(monthAns.contains("R$ 300,00"))
+        assertTrue(monthAns.contains("Mercado Pago"))
+        assertTrue(monthAns.contains("Enel"))
+        assertFalse(monthAns.contains("Alura Promo"))
+
+        val mpAns = Bills.spendingAnswerOffline(all, "quanto paguei no Mercado Pago?", today, zone)!!
+        assertTrue(mpAns.contains("R$ 116,20"))
+
+        assertNull(Bills.spendingAnswerOffline(all, "o que tenho amanhã?", today, zone))
+    }
+}

@@ -59,6 +59,98 @@ internal object BillDetails {
     fun isIncomingSaleOrCredit(text: String): Boolean =
         SELLER_OR_INCOMING_ONLY.containsMatchIn(text) || REFUND_OR_CREDIT.containsMatchIn(text)
 
+    private val SOCIAL_OR_NEWSLETTER_SENDER = Regex(
+        "\\b(?:via\\s+linkedin|linkedin\\.com|instagram\\.com|facebook(?:mail)?\\.com|tiktok\\.com|" +
+            "twitter\\.com|x\\.com|youtube\\.com|reddit\\.com|substack\\.com|beehiiv\\.com|" +
+            "mailchimp\\.com|rdstation\\.com\\.br|hubspot(?:email)?\\.net|activecampaign|" +
+            "brevo\\.com|sendinblue\\.com|klaviyo\\.com|mailerlite\\.com|" +
+            "news|newsletter|boletim)\\b",
+    )
+
+    private val BULK_EMAIL_PREFIX = Regex(
+        "^(?:news|newsletter|marketing|mkt|promo|promocao|promocoes|ofertas?|boletim|digest|editorial|novidades|campanha|comunicacao)@",
+    )
+
+    private val PROMO_OR_MARKETING = Regex(
+        "\\b(?:" +
+            "ultima\\s+chance|acaba\\s+hoje|so\\s+hoje|somente\\s+hoje|por\\s+tempo\\s+limitado|" +
+            "oferta\\s+exclusiva|oferta\\s+imperdivel|oferta\\s+relampago|aproveite|nao\\s+perca|" +
+            "garanta\\s+ja|garanta\\s+sua|garanta\\s+o\\s+seu|compre\\s+agora|" +
+            "assine\\s+ja|assine\\s+agora|assinar\\s+agora|experimente\\s+gratis|teste\\s+gratis|" +
+            "black\\s+friday|cyber\\s+monday|cyber\\s+sprint|cyber\\s+week|liquidacao|saldao|" +
+            "cupom|%\\s*de\\s+desconto|desconto\\s+de|frete\\s+gratis|promocao|imperdivel|" +
+            "a\\s+partir\\s+de\\s+r\\$|por\\s+apenas\\s+r\\$|em\\s+ate\\s+\\d+x|parcele\\s+em|sem\\s+juros|" +
+            "cashback\\s+de|ganhe\\s+r\\$|receba\\s+em\\s+casa|plano\\s+anual\\s+com|" +
+            "faca\\s+upgrade|renove\\s+com\\s+desconto|confira\\s+as\\s+ofertas" +
+            ")|\\d+\\s*%\\s*off\\b",
+    )
+
+    private val NEWSLETTER_OR_EDITORIAL = Regex(
+        "\\b(?:" +
+            "cancelar\\s+inscricao|descadastrar|descadastre-?se|nao\\s+deseja\\s+mais\\s+receber|" +
+            "remover\\s+da\\s+lista|gerenciar\\s+preferencias|unsubscribe|opt-?out|" +
+            "ver\\s+no\\s+navegador|abrir\\s+no\\s+navegador|visualizar\\s+no\\s+navegador|" +
+            "voce\\s+esta\\s+recebendo\\s+este\\s+e-?mail|" +
+            "leia\\s+mais|ler\\s+a\\s+materia|leia\\s+na\\s+integra|leia\\s+a\\s+reportagem|continuar\\s+lendo|" +
+            "saiba\\s+quando|saiba\\s+como|entenda\\s+como|entenda\\s+por\\s+que|" +
+            "noticias\\s+do\\s+dia|resumo\\s+do\\s+dia|edicao\\s+de\\s+hoje|newsletter|boletim\\s+informativo" +
+            ")\\b",
+    )
+
+    private val PRICE_OR_AUTO_DEBIT_NOTICE = Regex(
+        "\\b(?:" +
+            "aviso\\s+importante\\s+sobre\\s+o\\s+preco|alteracao\\s+de\\s+preco|reajuste\\s+de\\s+preco|" +
+            "mudanca\\s+no\\s+preco|mudanca\\s+de\\s+preco|atualizacao\\s+de\\s+preco|aumento\\s+de\\s+preco|" +
+            "novo\\s+preco\\s+da\\s+sua\\s+assinatura|preco\\s+da\\s+sua\\s+assinatura|" +
+            "alteracao\\s+nos\\s+termos|atualizacao\\s+dos\\s+termos|politica\\s+de\\s+privacidade|termos\\s+de\\s+uso|" +
+            "debito\\s+automatico|cobranca\\s+automatica|sera\\s+debitad[oa]\\s+automaticamente|" +
+            "sem\\s+cobranca\\s+adicional|isencao\\s+de\\s+cobranca" +
+            ")\\b",
+    )
+
+    private val EXPLICIT_BILLING_HEADER = Regex(
+        "\\b(?:" +
+            "pague\\s+seu\\s+cartao|pague\\s+sua\\s+fatura|pague\\s+sua\\s+conta|pague\\s+seu\\s+boleto|pague\\s+o\\s+boleto|" +
+            "sua\\s+fatura|fatura\\s+do\\s+cartao|fatura\\s+fechada|fatura\\s+disponivel|fatura\\s+vence|fatura\\s+vencida|" +
+            "seu\\s+boleto|boleto\\s+disponivel|segunda\\s+via|aviso\\s+de\\s+vencimento|lembrete\\s+de\\s+vencimento|" +
+            "lembrete\\s+de\\s+pagamento|conta\\s+de\\s+(?:luz|energia|agua|gas|internet|telefone|celular)|" +
+            "valor\\s+total\\s+da\\s+fatura|valor\\s+a\\s+pagar|cobranca\\s+em\\s+aberto|pagamento\\s+pendente|pix\\s+pendente" +
+            ")\\b",
+    )
+
+    /** Detecta remetentes de redes sociais, newsletters ou disparo em massa de marketing. */
+    fun isSocialOrNewsletterSender(sender: String, senderAddress: String? = null): Boolean {
+        val normSender = norm(sender)
+        val addr = senderAddress.orEmpty().trim().lowercase(Locale.ROOT)
+        if (normSender.isNotBlank() && SOCIAL_OR_NEWSLETTER_SENDER.containsMatchIn(normSender)) return true
+        if (addr.isNotBlank() && (SOCIAL_OR_NEWSLETTER_SENDER.containsMatchIn(addr) || BULK_EMAIL_PREFIX.containsMatchIn(addr))) return true
+        return false
+    }
+
+    /** Detecta promoções, ofertas, marketing, newsletters ou chamadas jornalísticas (vale para e-mail e WhatsApp). */
+    fun isPromotionalOrNewsletter(text: String, sender: String = "", senderAddress: String? = null): Boolean {
+        if (isSocialOrNewsletterSender(sender, senderAddress)) return true
+        val normalized = norm(text)
+        return PROMO_OR_MARKETING.containsMatchIn(normalized) || NEWSLETTER_OR_EDITORIAL.containsMatchIn(normalized)
+    }
+
+    /** Detecta avisos informativos de mudança de preço, termos ou débito automático (não são cobranças para pagar agora). */
+    fun isPriceOrAutoDebitNotice(text: String): Boolean =
+        PRICE_OR_AUTO_DEBIT_NOTICE.containsMatchIn(norm(text))
+
+    /** Detecta cabeçalho/topo inequívoco de fatura ou cobrança direta destinada ao usuário. */
+    fun hasExplicitBillingHeader(text: String): Boolean =
+        EXPLICIT_BILLING_HEADER.containsMatchIn(norm(text.take(1200)))
+
+    /** Detecta se o assunto ou as primeiras 2 linhas são claramente promocionais, informativas ou de newsletter. */
+    fun hasPromotionalTop(text: String): Boolean {
+        val top = norm(text.lineSequence().take(2).joinToString("\n"))
+        return PROMO_OR_MARKETING.containsMatchIn(top) ||
+            PRICE_OR_AUTO_DEBIT_NOTICE.containsMatchIn(top) ||
+            Regex("\\b(?:leia\\s+mais|ler\\s+a\\s+materia|leia\\s+na\\s+integra|saiba\\s+quando|saiba\\s+como|noticias\\s+do\\s+dia|resumo\\s+do\\s+dia|edicao\\s+de\\s+hoje|newsletter|boletim\\s+informativo)\\b")
+                .containsMatchIn(top)
+    }
+
     /** Normaliza espaços especiais de HTML (&nbsp;) e hífens unicode antes de procurar linhas digitáveis. */
     fun cleanSpaces(text: String): String = text
         .replace('\u00A0', ' ')
@@ -141,8 +233,11 @@ internal object BillDetails {
                     results.putIfAbsent(info.code, info)
                 }
                 44 -> {
-                    val before = cleaned.substring(maxOf(0, match.range.first - 60), match.range.first)
-                    if (NFE_MARKER.containsMatchIn(before)) continue
+                    val around = cleaned.substring(
+                        maxOf(0, match.range.first - 160),
+                        minOf(cleaned.length, match.range.last + 61),
+                    )
+                    if (NFE_MARKER.containsMatchIn(around)) continue
                     if (!validBarcode44(digits)) continue
                     val info = parseBarcode44(digits, today)
                     results.putIfAbsent(info.code, info)

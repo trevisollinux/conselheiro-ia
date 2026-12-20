@@ -32,6 +32,10 @@ data class QuickAction(val kind: String, val label: String, val target: String =
         const val REPLY = "reply"
         /** Apaga evento ("E:<id>") ou tarefa do Todoist ("T:<id>") depois do toque de confirmação. */
         const val DELETE = "delete"
+        /** Marca uma conta como paga e salva na memória de gastos. */
+        const val PAY_BILL = "pay_bill"
+        /** Ignora uma conta/falso positivo para não aparecer mais nem entrar em gastos. */
+        const val DISMISS_BILL = "dismiss_bill"
 
         fun fromJson(o: JSONObject) = QuickAction(o.getString("kind"), o.getString("label"), o.optString("target"), o.optString("text"))
     }
@@ -49,6 +53,20 @@ object QuickActions {
             QuickAction.COPY -> {
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Consigliere", a.target))
                 Toast.makeText(context, "Copiado", Toast.LENGTH_SHORT).show()
+                return
+            }
+            QuickAction.PAY_BILL -> {
+                Bills.markPaid(context, a.target)
+                androidx.core.app.NotificationManagerCompat.from(context).cancel(a.target.hashCode())
+                com.trevisolli.agendawidget.widget.RefreshWorker.runNow(context)
+                Toast.makeText(context, "✓ Paga e salva na memória de gastos", Toast.LENGTH_SHORT).show()
+                return
+            }
+            QuickAction.DISMISS_BILL -> {
+                Bills.dismiss(context, a.target)
+                androidx.core.app.NotificationManagerCompat.from(context).cancel(a.target.hashCode())
+                com.trevisolli.agendawidget.widget.RefreshWorker.runNow(context)
+                Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
                 return
             }
             QuickAction.DELETE -> {

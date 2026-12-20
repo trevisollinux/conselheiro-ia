@@ -207,7 +207,11 @@ class NotificationWatcher : NotificationListenerService() {
                 "código de verificação|codigo de verificacao|redefinir (a )?senha|cancelar inscrição|cancelar inscricao|" +
                 "unsubscribe|promoção|promocao|cupom|% off|pedido enviado|pedido entregue|" +
                 "compartilhou alguns dados|conta do google|novas condições|novas condicoes|termos de uso|política de privacidade|" +
-                "politica de privacidade|atualização dos termos|seu extrato|webinar|inscreva-se",
+                "politica de privacidade|atualização dos termos|seu extrato|webinar|inscreva-se|" +
+                "via linkedin|linkedin|descadastrar|descadastre-se|gerenciar preferências|gerenciar preferencias|" +
+                "última chance|ultima chance|cyber sprint|black friday|oferta exclusiva|receba em casa|" +
+                "aviso importante sobre o preço|aviso importante sobre o preco|reajuste de preço|reajuste de preco|" +
+                "boletim informativo|ver no navegador|saiba quando|saiba como",
         )
 
         val WATCHED = mapOf(

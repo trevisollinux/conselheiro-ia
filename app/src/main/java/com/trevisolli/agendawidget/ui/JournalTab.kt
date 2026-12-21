@@ -1,43 +1,43 @@
 package com.trevisolli.agendawidget.ui
 
-import android.content.Intent
-import android.provider.CalendarContract
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,19 +45,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.trevisolli.agendawidget.R
 import com.trevisolli.agendawidget.data.AgendaItem
 import com.trevisolli.agendawidget.data.Snapshot
 import com.trevisolli.agendawidget.data.Source
 import com.trevisolli.agendawidget.smart.BulletJournal
 import com.trevisolli.agendawidget.smart.BulletJournal.BulletSymbol
-import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -65,7 +69,6 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
-import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 private enum class JournalView(val label: String) {
@@ -75,20 +78,10 @@ private enum class JournalView(val label: String) {
     NOTES("Notas"),
 }
 
-private enum class QuickTarget(val label: String) {
-    TODAY("Hoje"),
-    TOMORROW("Amanhã"),
-    FUTURE("Futuro"),
-    ;
-
-    fun next(): QuickTarget = entries[(ordinal + 1) % entries.size]
-}
-
 /**
- * Aba Caderno: unifica Agenda/Todoist com o Bullet Journal (• × > < ○ – * !)
- * em um layout compacto e responsivo para celular.
+ * Aba Caderno v4.1: listas agrupadas limpas, gestos de swipe com "Desfazer",
+ * captura pelo FAB global (+) e zero poluição visual.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun JournalTab(
     snapshot: Snapshot,
@@ -97,60 +90,20 @@ fun JournalTab(
     toggling: String?,
     onToggleTask: (AgendaItem, Boolean) -> Unit,
     onOpenItem: (AgendaItem) -> Unit,
+    onEditEntry: (BulletJournal.Entry) -> Unit,
+    onOpenCapture: () -> Unit,
     onBulletChanged: () -> Unit,
+    onUndoMessage: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val locale = Locale("pt", "BR")
-    val hhmm = DateTimeFormatter.ofPattern("HH:mm")
-    val dateFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+    val hhmm = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val doneIds = doneNow.mapNotNull { it.taskId }.toSet()
 
     var view by remember { mutableStateOf(JournalView.TODAY) }
-
-    // Estado da captura rápida
-    var input by remember { mutableStateOf("") }
-    var sym by remember { mutableStateOf(BulletSymbol.TASK) }
-    var priority by remember { mutableStateOf(false) }
-    var inspire by remember { mutableStateOf(false) }
-    var target by remember { mutableStateOf(QuickTarget.TODAY) }
-    var quickTime by remember { mutableStateOf<LocalTime?>(null) }
-    var showTimePicker by remember { mutableStateOf(false) }
-
-    // Diálogos de edição de entrada
-    var reminderFor by remember { mutableStateOf<BulletJournal.Entry?>(null) }
-    var migrateFor by remember { mutableStateOf<BulletJournal.Entry?>(null) }
-
-    fun submitCapture() {
-        val futureMonth = if (target == QuickTarget.FUTURE) YearMonth.from(today).plusMonths(1).toString() else null
-        val defaultDate = when (target) {
-            QuickTarget.TODAY -> today
-            QuickTarget.TOMORROW -> today.plusDays(1)
-            QuickTarget.FUTURE -> null
-        }
-        val parsed = BulletJournal.parseQuickInput(
-            raw = input,
-            defaultSymbol = sym,
-            defaultPriority = priority,
-            defaultInspire = inspire,
-            defaultDate = defaultDate,
-            defaultTime = quickTime,
-            futureMonth = futureMonth,
-            today = today,
-        ) ?: return
-        BulletJournal.add(context, parsed)
-        val msg = buildString {
-            append(parsed.symbol.glyph).append(" Anotado no caderno")
-            parsed.reminderTime?.let { append(" · ⏰ ").append(it.format(hhmm)) }
-        }
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        input = ""
-        priority = false
-        inspire = false
-        quickTime = null
-        onBulletChanged()
-    }
 
     fun dayTitle(d: LocalDate): String = when (d) {
         today -> "Hoje"
@@ -159,137 +112,72 @@ fun JournalTab(
             .replaceFirstChar { it.uppercase() } + ", " + d.format(DateTimeFormatter.ofPattern("dd/MM"))
     }
 
+    fun toggleBulletWithUndo(entry: BulletJournal.Entry) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val updated = BulletJournal.toggleDone(context, entry.id) ?: return
+        onBulletChanged()
+        val msg = if (updated.symbol == BulletSymbol.DONE) "Concluída" else "Reaberta"
+        onUndoMessage(msg, "Desfazer") {
+            BulletJournal.toggleDone(context, entry.id)
+            onBulletChanged()
+        }
+    }
+
+    fun migrateTomorrowWithUndo(entry: BulletJournal.Entry) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val moved = BulletJournal.migrate(context, entry.id, targetDate = today.plusDays(1)) ?: return
+        onBulletChanged()
+        onUndoMessage("Migrada para amanhã", "Desfazer") {
+            BulletJournal.undoMigrate(context, entry, moved.id)
+            onBulletChanged()
+        }
+    }
+
     val agendaItems = snapshot.items.filter { it.taskId !in doneIds }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Captura rápida compacta (2 linhas, alto contraste em qualquer tema)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            placeholder = { Text("Anotar no caderno…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = { submitCapture() },
-                            enabled = input.isNotBlank(),
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                        ) {
-                            Text("Salvar", maxLines = 1)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        listOf(BulletSymbol.TASK, BulletSymbol.EVENT, BulletSymbol.NOTE).forEach { s ->
-                            CompactPill(
-                                label = s.glyph,
-                                selected = sym == s,
-                                onClick = { sym = s },
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(20.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant),
-                        )
-                        CompactPill(
-                            label = "*",
-                            selected = priority,
-                            accentBg = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                            accentFg = MaterialTheme.colorScheme.error,
-                            accentBorder = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
-                            onClick = { priority = !priority },
-                        )
-                        CompactPill(
-                            label = "!",
-                            selected = inspire,
-                            accentBg = MaterialTheme.colorScheme.secondaryContainer,
-                            accentFg = MaterialTheme.colorScheme.onSecondaryContainer,
-                            accentBorder = MaterialTheme.colorScheme.secondary,
-                            onClick = { inspire = !inspire },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(20.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant),
-                        )
-                        CompactPill(
-                            label = "📅 ${target.label}",
-                            selected = target != QuickTarget.TODAY,
-                            onClick = {
-                                target = target.next()
-                                if (target == QuickTarget.FUTURE) quickTime = null
-                            },
-                        )
-                        if (target != QuickTarget.FUTURE) {
-                            CompactPill(
-                                label = quickTime?.let { "⏰ ${it.format(hhmm)}" } ?: "⏰",
-                                selected = quickTime != null,
-                                onClick = { showTimePicker = true },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Barra segmentada de visões (sempre em 1 única linha)
+        // Barra segmentada de visões (1 única linha, altura confortável)
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(44.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 JournalView.entries.forEach { v ->
                     val selected = view == v
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        label = "segBg",
+                    )
+                    val fg by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "segFg",
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxSize()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable { view = v }
-                            .padding(vertical = 8.dp),
+                            .background(bg)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                view = v
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = v.label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = fg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -303,35 +191,68 @@ fun JournalTab(
                 val overdueBullet = entries.filter { it.symbol == BulletSymbol.TASK && it.date != null && it.date.isBefore(today) }
                 if (overdueBullet.isNotEmpty()) {
                     item {
-                        Card(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.08f)),
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.08f),
                         ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "🔄 Pendências anteriores (${overdueBullet.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                overdueBullet.forEach { e ->
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "${e.date?.format(DateTimeFormatter.ofPattern("dd/MM"))} · ${BulletJournal.formatEntryLine(e)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f),
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_migrate),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        "Pendências anteriores (${overdueBullet.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                overdueBullet.forEachIndexed { idx, e ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
                                         )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onEditEntry(e) }
+                                            .padding(vertical = 4.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(e.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            e.date?.let {
+                                                Text(
+                                                    it.format(DateTimeFormatter.ofPattern("dd/MM")),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+                                        }
                                         TextButton(onClick = {
-                                            BulletJournal.migrate(context, e.id, targetDate = today)
-                                            Toast.makeText(context, "> Migrada para hoje", Toast.LENGTH_SHORT).show()
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val moved = BulletJournal.migrate(context, e.id, targetDate = today) ?: return@TextButton
                                             onBulletChanged()
-                                        }) { Text("> Hoje") }
-                                        TextButton(onClick = {
-                                            BulletJournal.toggleDone(context, e.id)
-                                            onBulletChanged()
-                                        }) { Text("×") }
+                                            onUndoMessage("Migrada para hoje", "Desfazer") {
+                                                BulletJournal.undoMigrate(context, e, moved.id)
+                                                onBulletChanged()
+                                            }
+                                        }) { Text("Trazer") }
+                                        TextButton(onClick = { toggleBulletWithUndo(e) }) {
+                                            Icon(Icons.Rounded.Check, contentDescription = "Concluir", modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -342,57 +263,59 @@ fun JournalTab(
                 val todayBullet = entries.filter { it.date == today }.sortedWith(
                     compareBy<BulletJournal.Entry>({ it.isClosed }, { !it.priority }, { it.reminderTime ?: LocalTime.MAX }, { it.createdAt }),
                 )
-                item {
-                    Text("No caderno hoje", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
-                }
-                if (todayBullet.isEmpty()) {
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        ) {
-                            Text(
-                                "Nada anotado para hoje.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
-                    }
-                } else {
-                    items(todayBullet, key = { it.id }) { e ->
-                        BulletEntryRow(
-                            entry = e,
-                            onToggleDone = {
-                                BulletJournal.toggleDone(context, e.id)
-                                onBulletChanged()
-                            },
-                            onTogglePriority = {
-                                BulletJournal.togglePriority(context, e.id)
-                                onBulletChanged()
-                            },
-                            onReminder = { reminderFor = e },
-                            onMigrate = { migrateFor = e },
-                            onDelete = {
-                                BulletJournal.remove(context, e.id)
-                                onBulletChanged()
-                            },
-                        )
-                    }
-                }
-
                 val todayAgenda = agendaItems.filter {
                     it.overdue || Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() == today
                 }
-                if (todayAgenda.isNotEmpty()) {
+
+                if (todayBullet.isEmpty() && todayAgenda.isEmpty()) {
                     item {
-                        Spacer(Modifier.height(2.dp))
-                        Text("Agenda e Todoist", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                        EmptyJournalCard(
+                            iconRes = R.drawable.ic_journal,
+                            title = "Tudo tranquilo por hoje",
+                            subtitle = "Toque em + para anotar uma tarefa, evento, nota ou criar um aviso.",
+                            actionLabel = "Anotar algo",
+                            onAction = onOpenCapture,
+                        )
                     }
-                    items(todayAgenda) { item ->
-                        AgendaRow(item = item, zone = zone, hhmm = hhmm, toggling = toggling, onToggle = onToggleTask, onOpen = onOpenItem)
+                } else {
+                    if (todayBullet.isNotEmpty()) {
+                        item {
+                            SectionLabel("Caderno hoje")
+                        }
+                        item {
+                            GroupedSurfaceCard {
+                                todayBullet.forEachIndexed { idx, e ->
+                                    if (idx > 0) SubtleDivider()
+                                    SwipeableBulletRow(
+                                        entry = e,
+                                        hhmm = hhmm,
+                                        onToggleDone = { toggleBulletWithUndo(e) },
+                                        onMigrateTomorrow = { migrateTomorrowWithUndo(e) },
+                                        onClick = { onEditEntry(e) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (todayAgenda.isNotEmpty()) {
+                        item {
+                            SectionLabel("Agenda e Todoist")
+                        }
+                        item {
+                            GroupedSurfaceCard {
+                                todayAgenda.forEachIndexed { idx, item ->
+                                    if (idx > 0) SubtleDivider()
+                                    GroupedAgendaRow(
+                                        item = item,
+                                        zone = zone,
+                                        hhmm = hhmm,
+                                        toggling = toggling,
+                                        onToggle = onToggleTask,
+                                        onOpen = onOpenItem,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -408,31 +331,44 @@ fun JournalTab(
                     }
                     if (dayBullet.isNotEmpty() || dayAgenda.isNotEmpty() || offset <= 1L) {
                         item {
-                            Text(
-                                dayTitle(d),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
+                            SectionLabel(dayTitle(d))
                         }
                         if (dayBullet.isEmpty() && dayAgenda.isEmpty()) {
                             item {
-                                Text("Livre 🍃", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "Dia livre",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
                             }
-                        }
-                        items(dayBullet, key = { "w_${it.id}" }) { e ->
-                            BulletEntryRow(
-                                entry = e,
-                                onToggleDone = { BulletJournal.toggleDone(context, e.id); onBulletChanged() },
-                                onTogglePriority = { BulletJournal.togglePriority(context, e.id); onBulletChanged() },
-                                onReminder = { reminderFor = e },
-                                onMigrate = { migrateFor = e },
-                                onDelete = { BulletJournal.remove(context, e.id); onBulletChanged() },
-                            )
-                        }
-                        items(dayAgenda) { item ->
-                            AgendaRow(item = item, zone = zone, hhmm = hhmm, toggling = toggling, onToggle = onToggleTask, onOpen = onOpenItem)
+                        } else {
+                            item {
+                                GroupedSurfaceCard {
+                                    var printed = 0
+                                    dayBullet.forEach { e ->
+                                        if (printed++ > 0) SubtleDivider()
+                                        SwipeableBulletRow(
+                                            entry = e,
+                                            hhmm = hhmm,
+                                            onToggleDone = { toggleBulletWithUndo(e) },
+                                            onMigrateTomorrow = { migrateTomorrowWithUndo(e) },
+                                            onClick = { onEditEntry(e) },
+                                        )
+                                    }
+                                    dayAgenda.forEach { item ->
+                                        if (printed++ > 0) SubtleDivider()
+                                        GroupedAgendaRow(
+                                            item = item,
+                                            zone = zone,
+                                            hhmm = hhmm,
+                                            toggling = toggling,
+                                            onToggle = onToggleTask,
+                                            onOpen = onOpenItem,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -451,45 +387,46 @@ fun JournalTab(
                 }.sorted()
                 if (months.isEmpty()) {
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        ) {
-                            Text(
-                                "Nada no Registro Futuro. Toque em 📅 para alternar o destino ou use > para agendar.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
+                        EmptyJournalCard(
+                            iconRes = R.drawable.ic_calendar,
+                            title = "Nada no futuro ainda",
+                            subtitle = "Use o botão + e escolha Futuro, ou toque em um item para agendar em outro mês.",
+                            actionLabel = "Anotar algo",
+                            onAction = onOpenCapture,
+                        )
                     }
                 }
                 months.forEach { ym ->
-                    item {
-                        Text(
-                            BulletJournal.monthLabel(ym),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
                     val mb = futureBullet.filter { (it.futureMonth ?: YearMonth.from(it.date).toString()) == ym }
                     val ma = futureAgenda.filter { YearMonth.from(Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate()).toString() == ym }
-                    items(mb, key = { "f_${it.id}" }) { e ->
-                        BulletEntryRow(
-                            entry = e,
-                            onToggleDone = { BulletJournal.toggleDone(context, e.id); onBulletChanged() },
-                            onTogglePriority = { BulletJournal.togglePriority(context, e.id); onBulletChanged() },
-                            onReminder = { reminderFor = e },
-                            onMigrate = { migrateFor = e },
-                            onDelete = { BulletJournal.remove(context, e.id); onBulletChanged() },
-                        )
+                    item {
+                        SectionLabel(BulletJournal.monthLabel(ym))
                     }
-                    items(ma) { item ->
-                        AgendaRow(item = item, zone = zone, hhmm = hhmm, toggling = toggling, onToggle = onToggleTask, onOpen = onOpenItem)
+                    item {
+                        GroupedSurfaceCard {
+                            var printed = 0
+                            mb.forEach { e ->
+                                if (printed++ > 0) SubtleDivider()
+                                SwipeableBulletRow(
+                                    entry = e,
+                                    hhmm = hhmm,
+                                    onToggleDone = { toggleBulletWithUndo(e) },
+                                    onMigrateTomorrow = { migrateTomorrowWithUndo(e) },
+                                    onClick = { onEditEntry(e) },
+                                )
+                            }
+                            ma.forEach { item ->
+                                if (printed++ > 0) SubtleDivider()
+                                GroupedAgendaRow(
+                                    item = item,
+                                    zone = zone,
+                                    hhmm = hhmm,
+                                    toggling = toggling,
+                                    onToggle = onToggleTask,
+                                    onOpen = onOpenItem,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -498,51 +435,59 @@ fun JournalTab(
                 val notes = entries.filter { it.symbol == BulletSymbol.NOTE || it.inspire }.sortedByDescending { it.createdAt }
                 if (notes.isEmpty()) {
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        ) {
-                            Text(
-                                "Nenhuma nota (–) ou ideia (!) guardada.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
+                        EmptyJournalCard(
+                            iconRes = R.drawable.ic_lightbulb,
+                            title = "Nenhuma nota guardada",
+                            subtitle = "Guarde ideias rápidas, lembranças soltas e referências no botão +.",
+                            actionLabel = "Anotar ideia",
+                            onAction = onOpenCapture,
+                        )
                     }
                 } else {
-                    items(notes, key = { "n_${it.id}" }) { e ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    (if (e.inspire) "! " else "") + e.symbol.glyph,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(e.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                if (e.symbol == BulletSymbol.NOTE) {
-                                    TextButton(onClick = {
-                                        BulletJournal.promoteNoteToTask(context, e.id)
-                                        Toast.makeText(context, "• Virou tarefa de hoje", Toast.LENGTH_SHORT).show()
-                                        onBulletChanged()
-                                    }) { Text("• Tarefa") }
+                    item {
+                        GroupedSurfaceCard {
+                            notes.forEachIndexed { idx, e ->
+                                if (idx > 0) SubtleDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .clickable { onEditEntry(e) }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (e.inspire) MaterialTheme.colorScheme.tertiaryContainer
+                                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (e.inspire) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_lightbulb),
+                                                contentDescription = "Ideia",
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        } else {
+                                            Text(
+                                                "–",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        e.text,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
-                                IconButton(onClick = {
-                                    BulletJournal.remove(context, e.id)
-                                    onBulletChanged()
-                                }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
@@ -550,281 +495,259 @@ fun JournalTab(
             }
         }
 
-        // Legenda compacta no rodapé
+        // Dica sutil de gestos no rodapé
         item {
-            Spacer(Modifier.height(4.dp))
             Text(
-                "• Tarefa · × Feita · > Migrada · ○ Evento · – Nota · * Prioridade · ! Ideia",
+                "Deslize para a direita para concluir · esquerda para migrar · toque para editar",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
-            Spacer(Modifier.height(10.dp))
         }
-    }
-
-    // Seletor rápido de horário na captura
-    if (showTimePicker) {
-        var customTime by remember { mutableStateOf(quickTime?.format(hhmm).orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { showTimePicker = false },
-            title = { Text("⏰ Horário do aviso") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "+1h" to LocalTime.now().plusHours(1).withSecond(0).withNano(0),
-                            "09:00" to LocalTime.of(9, 0),
-                            "12:00" to LocalTime.of(12, 0),
-                            "15:00" to LocalTime.of(15, 0),
-                            "18:00" to LocalTime.of(18, 0),
-                        ).forEach { (label, t) ->
-                            FilterChip(
-                                selected = quickTime == t,
-                                onClick = {
-                                    quickTime = t
-                                    showTimePicker = false
-                                },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = customTime,
-                        onValueChange = { customTime = it },
-                        label = { Text("Ou digite HH:MM") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val parsed = runCatching { LocalTime.parse(customTime.trim().padStart(5, '0'), hhmm) }.getOrNull()
-                    quickTime = parsed
-                    showTimePicker = false
-                }) { Text("Usar") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    quickTime = null
-                    showTimePicker = false
-                }) { Text("Sem aviso") }
-            },
-        )
-    }
-
-    // Diálogo para criar/editar aviso de uma entrada existente
-    reminderFor?.let { entry ->
-        var dateInput by remember(entry.id) { mutableStateOf((entry.date ?: today).format(dateFmt)) }
-        var timeInput by remember(entry.id) { mutableStateOf(entry.reminderTime?.format(hhmm).orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { reminderFor = null },
-            title = { Text("⏰ Aviso para \"${entry.text.take(36)}\"") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Hoje" to today, "Amanhã" to today.plusDays(1), "+7 dias" to today.plusDays(7)).forEach { (lbl, d) ->
-                            FilterChip(
-                                selected = dateInput == d.format(dateFmt),
-                                onClick = { dateInput = d.format(dateFmt) },
-                                label = { Text(lbl) },
-                            )
-                        }
-                    }
-                    OutlinedTextField(dateInput, { dateInput = it }, label = { Text("Data (dd/mm/aaaa)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("+1h" to LocalTime.now().plusHours(1).format(hhmm), "09:00" to "09:00", "14:00" to "14:00", "18:00" to "18:00").forEach { (lbl, h) ->
-                            FilterChip(selected = timeInput == h, onClick = { timeInput = h }, label = { Text(lbl) })
-                        }
-                    }
-                    OutlinedTextField(timeInput, { timeInput = it }, label = { Text("Hora (HH:MM)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    TextButton(onClick = {
-                        val d = runCatching { LocalDate.parse(dateInput.trim(), dateFmt) }.getOrNull() ?: today
-                        val t = runCatching { LocalTime.parse(timeInput.trim().padStart(5, '0'), hhmm) }.getOrNull()
-                        val intent = Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
-                            .putExtra(CalendarContract.Events.TITLE, entry.text)
-                        if (t != null) {
-                            val start = d.atTime(t).atZone(zone)
-                            intent.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start.toInstant().toEpochMilli())
-                                .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start.plusMinutes(30).toInstant().toEpochMilli())
-                        } else {
-                            intent.putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
-                                .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, d.atStartOfDay(zone).toInstant().toEpochMilli())
-                                .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
-                        }
-                        runCatching { context.startActivity(intent) }
-                        reminderFor = null
-                    }) { Text("📅 Enviar também para Agenda") }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val d = runCatching { LocalDate.parse(dateInput.trim(), dateFmt) }.getOrNull() ?: today
-                    val t = timeInput.trim().takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it.padStart(5, '0'), hhmm) }.getOrNull() }
-                    BulletJournal.setReminder(context, entry.id, d, t)
-                    Toast.makeText(context, if (t != null) "⏰ Aviso marcado para ${d.format(DateTimeFormatter.ofPattern("dd/MM"))} ${t.format(hhmm)}" else "Data atualizada", Toast.LENGTH_SHORT).show()
-                    onBulletChanged()
-                    reminderFor = null
-                }) { Text("Salvar aviso") }
-            },
-            dismissButton = {
-                Row {
-                    if (entry.reminderTime != null) {
-                        TextButton(onClick = {
-                            BulletJournal.setReminder(context, entry.id, entry.date ?: today, null)
-                            onBulletChanged()
-                            reminderFor = null
-                        }) { Text("Remover aviso") }
-                    }
-                    TextButton(onClick = { reminderFor = null }) { Text("Cancelar") }
-                }
-            },
-        )
-    }
-
-    // Diálogo de migração rápida (>)
-    migrateFor?.let { entry ->
-        val nextMonday = today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
-        val nextMonth = YearMonth.from(today).plusMonths(1)
-        val plusTwoMonths = YearMonth.from(today).plusMonths(2)
-        AlertDialog(
-            onDismissRequest = { migrateFor = null },
-            title = { Text("> Migrar ou agendar") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(entry.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                        BulletJournal.migrate(context, entry.id, targetDate = today.plusDays(1))
-                        Toast.makeText(context, "> Migrada para amanhã", Toast.LENGTH_SHORT).show()
-                        onBulletChanged()
-                        migrateFor = null
-                    }) { Text("> Amanhã (${today.plusDays(1).format(DateTimeFormatter.ofPattern("dd/MM"))})") }
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                        BulletJournal.migrate(context, entry.id, targetDate = nextMonday)
-                        Toast.makeText(context, "> Migrada para segunda", Toast.LENGTH_SHORT).show()
-                        onBulletChanged()
-                        migrateFor = null
-                    }) { Text("> Próxima segunda (${nextMonday.format(DateTimeFormatter.ofPattern("dd/MM"))})") }
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                        BulletJournal.migrate(context, entry.id, targetDate = null, targetFutureMonth = nextMonth.toString())
-                        Toast.makeText(context, "< Agendada para ${BulletJournal.monthLabel(nextMonth.toString())}", Toast.LENGTH_SHORT).show()
-                        onBulletChanged()
-                        migrateFor = null
-                    }) { Text("< Futuro: ${BulletJournal.monthLabel(nextMonth.toString())}") }
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                        BulletJournal.migrate(context, entry.id, targetDate = null, targetFutureMonth = plusTwoMonths.toString())
-                        Toast.makeText(context, "< Agendada para ${BulletJournal.monthLabel(plusTwoMonths.toString())}", Toast.LENGTH_SHORT).show()
-                        onBulletChanged()
-                        migrateFor = null
-                    }) { Text("< Futuro: ${BulletJournal.monthLabel(plusTwoMonths.toString())}") }
-                }
-            },
-            confirmButton = { TextButton(onClick = { migrateFor = null }) { Text("Fechar") } },
-        )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CompactPill(
-    label: String,
-    selected: Boolean,
-    accentBg: Color = MaterialTheme.colorScheme.primary,
-    accentFg: Color = MaterialTheme.colorScheme.onPrimary,
-    accentBorder: Color = MaterialTheme.colorScheme.primary,
+private fun SwipeableBulletRow(
+    entry: BulletJournal.Entry,
+    hhmm: DateTimeFormatter,
+    onToggleDone: () -> Unit,
+    onMigrateTomorrow: () -> Unit,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) accentBg else MaterialTheme.colorScheme.background
-    val fg = if (selected) accentFg else MaterialTheme.colorScheme.onSurfaceVariant
-    val borderColor = if (selected) accentBorder else MaterialTheme.colorScheme.outlineVariant
-    Box(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = fg,
-            maxLines = 1,
-        )
-    }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onToggleDone()
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    if (!entry.isClosed) onMigrateTomorrow()
+                    false
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        },
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = !entry.isClosed,
+        backgroundContent = {
+            val dir = dismissState.dismissDirection
+            val bg = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.tertiaryContainer
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.secondaryContainer
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            val align = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                else -> Alignment.CenterEnd
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bg)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = align,
+            ) {
+                if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = "Concluir",
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                } else if (dir == SwipeToDismissBoxValue.EndToStart) {
+                    Icon(
+                        painterResource(R.drawable.ic_migrate),
+                        contentDescription = "Migrar para amanhã",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+        },
+        content = {
+            BulletRowContent(
+                entry = entry,
+                hhmm = hhmm,
+                onToggleDone = onToggleDone,
+                onClick = onClick,
+            )
+        },
+    )
 }
 
 @Composable
-private fun BulletEntryRow(
+internal fun BulletRowContent(
     entry: BulletJournal.Entry,
+    hhmm: DateTimeFormatter,
+    sourceBadge: String? = null,
     onToggleDone: () -> Unit,
-    onTogglePriority: () -> Unit,
-    onReminder: () -> Unit,
-    onMigrate: () -> Unit,
-    onDelete: () -> Unit,
+    onClick: () -> Unit,
 ) {
-    val hhmm = DateTimeFormatter.ofPattern("HH:mm")
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.cardColors(
-            containerColor = if (entry.isClosed) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.surfaceContainer,
-        ),
+    val muted = entry.isClosed || entry.symbol == BulletSymbol.NOTE
+    val accentColor = when {
+        entry.isClosed -> MaterialTheme.colorScheme.onSurfaceVariant
+        entry.priority -> MaterialTheme.colorScheme.error
+        entry.symbol == BulletSymbol.EVENT -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick)
+            .heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // Filete de prioridade lateral (elegante e discreto)
+        if (entry.priority && !entry.isClosed) {
             Box(
-                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).clickable { onToggleDone() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    entry.symbol.glyph,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = if (entry.priority && !entry.isClosed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Column(Modifier.weight(1f).clickable { onTogglePriority() }) {
-                Text(
-                    buildString {
-                        if (entry.priority) append("* ")
-                        if (entry.inspire) append("! ")
-                        append(entry.text)
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
-                    textDecoration = if (entry.isClosed) TextDecoration.LineThrough else null,
-                    color = if (entry.isClosed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                )
-                val meta = buildList {
-                    entry.reminderTime?.let { add("⏰ ${it.format(hhmm)}") }
-                    entry.migratedTo?.let { add("${entry.symbol.glyph} $it") }
-                    if (entry.futureMonth != null) add("Futuro: ${BulletJournal.monthLabel(entry.futureMonth)}")
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                    .background(MaterialTheme.colorScheme.error),
+            )
+        } else {
+            Spacer(Modifier.width(3.dp))
+        }
+
+        // Alvo tátil >= 48dp para marcar como feito
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clickable(onClick = onToggleDone),
+            contentAlignment = Alignment.Center,
+        ) {
+            BulletSymbolIndicator(entry.symbol, accentColor)
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 16.dp, top = 10.dp, bottom = 10.dp)
+                .alpha(if (entry.isClosed) 0.55f else 1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = entry.text,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (entry.symbol == BulletSymbol.TASK && !entry.isClosed) FontWeight.SemiBold else FontWeight.Normal,
+                textDecoration = if (entry.symbol == BulletSymbol.DONE) TextDecoration.LineThrough else null,
+                color = if (muted && !entry.priority) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+
+            val hasMeta = entry.reminderTime != null || entry.migratedTo != null || entry.futureMonth != null || entry.inspire || sourceBadge != null
+            if (hasMeta) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    entry.reminderTime?.let { t ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_alarm),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                t.format(hhmm),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (entry.inspire) {
+                        Icon(
+                            painterResource(R.drawable.ic_lightbulb),
+                            contentDescription = "Ideia",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    entry.migratedTo?.let { dest ->
+                        Text(
+                            "→ $dest",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (entry.futureMonth != null) {
+                        Text(
+                            BulletJournal.monthLabel(entry.futureMonth),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (sourceBadge != null) {
+                        Text(
+                            sourceBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                if (meta.isNotEmpty()) {
-                    Text(meta.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            if (!entry.isClosed) {
-                IconButton(onClick = onReminder, modifier = Modifier.size(34.dp)) { Text("⏰") }
-                IconButton(onClick = onMigrate, modifier = Modifier.size(34.dp)) {
-                    Text(">", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
-private fun AgendaRow(
+private fun BulletSymbolIndicator(symbol: BulletSymbol, color: Color) {
+    when (symbol) {
+        BulletSymbol.TASK -> Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .border(2.dp, color, CircleShape),
+        )
+        BulletSymbol.DONE -> Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.tertiaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.Check,
+                contentDescription = "Concluída",
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        BulletSymbol.EVENT -> Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        BulletSymbol.NOTE -> Box(
+            modifier = Modifier
+                .width(14.dp)
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.onSurfaceVariant),
+        )
+        BulletSymbol.MIGRATED, BulletSymbol.SCHEDULED -> Icon(
+            painterResource(R.drawable.ic_migrate),
+            contentDescription = symbol.label,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+internal fun GroupedAgendaRow(
     item: AgendaItem,
     zone: ZoneId,
     hhmm: DateTimeFormatter,
@@ -833,48 +756,144 @@ private fun AgendaRow(
     onOpen: (AgendaItem) -> Unit,
 ) {
     val isEvent = item.source == Source.CALENDAR
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(
-            1.dp,
-            if (item.overdue) MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
-            else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        colors = CardDefaults.cardColors(
-            containerColor = when {
-                item.overdue -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
-                isEvent -> Color(item.color).copy(alpha = 0.14f)
-                else -> MaterialTheme.colorScheme.surfaceContainer
-            },
-        ),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpen(item) }
+            .heightIn(min = 56.dp)
+            .padding(start = 6.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        if (isEvent) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 6.dp)
+                    .width(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(item.color).copy(alpha = 0.18f))
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (item.dateOnly) "dia" else Instant.ofEpochMilli(item.startMillis).atZone(zone).format(hhmm),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        } else {
+            Checkbox(
+                checked = false,
+                enabled = toggling != item.taskId && item.taskId != null,
+                onCheckedChange = { onToggle(item, true) },
+                colors = CheckboxDefaults.colors(uncheckedColor = MaterialTheme.colorScheme.primary),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                item.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = when {
+                    item.overdue -> "Atrasada · ${item.source.label}"
+                    isEvent -> "Agenda"
+                    else -> item.source.label
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (item.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GroupedSurfaceCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+internal fun SubtleDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
+}
+
+@Composable
+internal fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+    )
+}
+
+@Composable
+internal fun EmptyJournalCard(
+    iconRes: Int,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onOpen(item) }
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (item.taskId != null) {
-                Checkbox(checked = false, enabled = toggling != item.taskId, onCheckedChange = { onToggle(item, true) })
-            } else {
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        "○",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    item.source.label + if (!item.dateOnly) " · " + Instant.ofEpochMilli(item.startMillis).atZone(zone).format(hhmm) else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (item.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(iconRes),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
                 )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(2.dp))
+            FilledTonalButton(onClick = onAction, shape = RoundedCornerShape(50)) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(actionLabel)
             }
         }
     }

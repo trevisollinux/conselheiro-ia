@@ -250,6 +250,15 @@ class BulletJournalTest {
         assertTrue(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.SYSTEM, true))
         assertFalse(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.SYSTEM, false))
     }
+
+    @Test fun appThemeMapeiaParaWidgetTheme() {
+        assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.LIGHT, com.trevisolli.agendawidget.data.AppTheme.LIGHT.toWidgetTheme(true))
+        assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.DARK, com.trevisolli.agendawidget.data.AppTheme.DARK.toWidgetTheme(false))
+        assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.MINT, com.trevisolli.agendawidget.data.AppTheme.MINT.toWidgetTheme(true))
+        assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.NOTEBOOK, com.trevisolli.agendawidget.data.AppTheme.NOTEBOOK.toWidgetTheme(true))
+        assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.DARK, com.trevisolli.agendawidget.data.AppTheme.SYSTEM.toWidgetTheme(true))
+        assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.LIGHT, com.trevisolli.agendawidget.data.AppTheme.SYSTEM.toWidgetTheme(false))
+    }
 }
 
 class AiUsageTest {

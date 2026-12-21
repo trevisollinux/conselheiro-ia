@@ -3,7 +3,11 @@ package com.trevisolli.agendawidget.ui.settings
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,11 +44,18 @@ internal fun MemorySettings(refreshKey: Int) {
         if (facts.isEmpty()) Text("Nada guardado ainda.", style = MaterialTheme.typography.bodySmall)
         facts.forEach { f ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("🧠 ${f.text}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text(f.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 IconButton(onClick = {
                     Memory.remove(context, f.id)
                     version++
-                }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Remover fato",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -53,7 +64,7 @@ internal fun MemorySettings(refreshKey: Int) {
         Text("Memória de gastos (contas pagas)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         if (paidBills.isEmpty()) {
             Text(
-                "Ao tocar em \"✓ Paga\" numa conta (ou dizer que pagou na conversa), ela fica salva aqui para você consultar quanto gastou.",
+                "Ao tocar em \"Paga\" numa conta (ou dizer que pagou na conversa), ela fica salva aqui para você consultar quanto gastou.",
                 style = MaterialTheme.typography.bodySmall,
             )
         } else {
@@ -76,14 +87,21 @@ internal fun MemorySettings(refreshKey: Int) {
                 val day = Instant.ofEpochMilli(b.paidAt ?: b.addedAt).atZone(zone).toLocalDate().format(dateFmt)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "💸 $day · ${Bills.displayName(b)} · ${b.value ?: "sem valor"}",
+                        "$day · ${Bills.displayName(b)} · ${b.value ?: "sem valor"}",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = {
                         Bills.deleteFromHistory(context, b.id)
                         version++
-                    }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Remover conta",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

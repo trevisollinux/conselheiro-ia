@@ -1,10 +1,13 @@
 package com.trevisolli.agendawidget.ui.settings
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.key
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,19 +25,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun GeminiVoiceSettings(aiVersion: Int = 0) {
+internal fun GeminiVoiceSettings(aiVersion: Int = 0, embedded: Boolean = false) {
     val context = LocalContext.current
     // [aiVersion] muda ao salvar a IA (ou voltar à tela): relê chave e provedor sem precisar sair das Configurações.
     val settings = remember(aiVersion) { Settings(context) }
     val apiKey = settings.keyFor(AiProvider.GEMINI)
     val configured = settings.useAi && settings.aiProvider == AiProvider.GEMINI && apiKey.isNotBlank()
-    key(apiKey, configured) {
-        VoicePicker(apiKey, configured)
+    key(apiKey, configured, embedded) {
+        VoicePicker(apiKey, configured, embedded)
     }
 }
 
 @Composable
-private fun VoicePicker(apiKey: String, configured: Boolean) {
+private fun VoicePicker(apiKey: String, configured: Boolean, embedded: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var activeVoice by remember { mutableStateOf(GeminiVoice.voiceId(context, apiKey)) }
@@ -62,7 +65,7 @@ private fun VoicePicker(apiKey: String, configured: Boolean) {
     suspend fun sample(id: String) =
         GeminiVoice.synthesize(apiKey, id, "Olá, eu sou o Consigliere. Em que posso ajudar hoje?")
 
-    SettingsSection("Voz personalizada do Gemini") {
+    val body: @Composable () -> Unit = {
         Text("O Gemini cria a voz na sua conta. Gerar a prévia e sintetizar respostas pode ter custo.", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
             value = description,
@@ -102,5 +105,15 @@ private fun VoicePicker(apiKey: String, configured: Boolean) {
         }
         if (!configured) Text("Ative o Gemini em Inteligência para criar ou ouvir esta voz.", style = MaterialTheme.typography.bodySmall)
         status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (embedded) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Voz personalizada do Gemini", style = MaterialTheme.typography.titleSmall)
+            body()
+        }
+    } else {
+        SettingsSection("Voz personalizada do Gemini") {
+            body()
+        }
     }
 }

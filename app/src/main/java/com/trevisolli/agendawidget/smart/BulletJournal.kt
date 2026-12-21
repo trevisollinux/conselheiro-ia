@@ -301,6 +301,65 @@ object BulletJournal {
         BulletAlarm.cancel(context, id)
     }
 
+    @Synchronized
+    fun update(
+        context: Context,
+        id: String,
+        text: String,
+        symbol: BulletSymbol,
+        date: LocalDate?,
+        futureMonth: String?,
+        reminderTime: LocalTime?,
+        priority: Boolean,
+        inspire: Boolean,
+    ): Entry? {
+        val current = all(context)
+        val target = current.firstOrNull { it.id == id } ?: return null
+        val cleanText = text.trim().ifBlank { return null }
+        val updated = target.copy(
+            text = cleanText.replaceFirstChar { it.uppercase() },
+            symbol = symbol,
+            date = if (futureMonth != null) null else date,
+            futureMonth = futureMonth,
+            reminderTime = if (futureMonth != null) null else reminderTime,
+            priority = priority,
+            inspire = inspire,
+        )
+        save(context, current.map { if (it.id == id) updated else it })
+        if (!updated.isClosed && updated.date != null && updated.reminderTime != null) {
+            BulletAlarm.schedule(context, updated)
+        } else {
+            BulletAlarm.cancel(context, id)
+        }
+        return updated
+    }
+
+    @Synchronized
+    fun restore(context: Context, entry: Entry) {
+        val current = all(context)
+        if (current.any { it.id == entry.id }) return
+        val next = (current + entry).sortedBy { it.createdAt }.takeLast(MAX_ENTRIES)
+        save(context, next)
+        if (!entry.isClosed && entry.date != null && entry.reminderTime != null) {
+            BulletAlarm.schedule(context, entry)
+        }
+    }
+
+    @Synchronized
+    fun undoMigrate(context: Context, original: Entry, createdId: String) {
+        val current = all(context)
+        val next = current.filterNot { it.id == createdId }.map {
+            if (it.id == original.id) original else it
+        }.let { list ->
+            if (list.any { it.id == original.id }) list else (list + original).sortedBy { it.createdAt }
+        }
+        save(context, next.takeLast(MAX_ENTRIES))
+        BulletAlarm.cancel(context, createdId)
+        if (!original.isClosed && original.date != null && original.reminderTime != null) {
+            BulletAlarm.schedule(context, original)
+        }
+    }
+
     fun monthLabel(ym: String): String = runCatching {
         val parsed = YearMonth.parse(ym)
         parsed.month.getDisplayName(TextStyle.SHORT, ptBr).removeSuffix(".")

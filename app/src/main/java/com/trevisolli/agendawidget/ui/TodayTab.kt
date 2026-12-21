@@ -2,6 +2,8 @@ package com.trevisolli.agendawidget.ui
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,26 +12,36 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,17 +51,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.trevisolli.agendawidget.ConfirmActivity
 import com.trevisolli.agendawidget.R
-import com.trevisolli.agendawidget.VoiceActivity
-import com.trevisolli.agendawidget.smart.BulletJournal
 import com.trevisolli.agendawidget.data.AgendaItem
 import com.trevisolli.agendawidget.data.Format
 import com.trevisolli.agendawidget.data.Settings
@@ -59,13 +72,12 @@ import com.trevisolli.agendawidget.data.WeatherSource
 import com.trevisolli.agendawidget.smart.Bills
 import com.trevisolli.agendawidget.smart.Birthdays
 import com.trevisolli.agendawidget.smart.Briefing
+import com.trevisolli.agendawidget.smart.BulletJournal
 import com.trevisolli.agendawidget.smart.Parcels
 import com.trevisolli.agendawidget.smart.QuickAction
 import com.trevisolli.agendawidget.smart.QuickActions
 import com.trevisolli.agendawidget.smart.Suggestion
 import com.trevisolli.agendawidget.smart.SuggestionStore
-import com.trevisolli.agendawidget.smart.VoiceQueue
-import com.trevisolli.agendawidget.ui.settings.SettingsSection
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -73,7 +85,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Aba Hoje: conselho do dia, compromissos/tarefas de hoje, contas (BolePix), aniversários, encomendas e sugestões. */
+/** Aba Hoje v4.1: dia unificado (Agenda + Todoist + Caderno), KPIs adaptáveis aos 5 temas e triagem compacta. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TodayTab(
@@ -95,175 +107,239 @@ internal fun TodayTab(
     onPrepareDay: () -> Unit,
     onToggleTask: (AgendaItem, Boolean) -> Unit,
     onOpenItem: (AgendaItem) -> Unit,
+    onEditEntry: (BulletJournal.Entry) -> Unit,
+    onOpenCapture: () -> Unit,
     onListsChanged: (alsoRefreshAgenda: Boolean) -> Unit,
     onBulletChanged: () -> Unit,
     onOpenJournal: () -> Unit,
+    onUndoMessage: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    var showAllSuggestions by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val today = LocalDate.now()
+    val hasUrgentBill = remember(bills, today) { bills.any { it.due != null && it.due.isBefore(today.plusDays(1)) } }
+
+    var billsExpanded by remember(bills.size, hasUrgentBill) { mutableStateOf(bills.size <= 2 || hasUrgentBill) }
+    var parcelsExpanded by remember { mutableStateOf(false) }
+    var suggestionsExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (missingSetup.isNotEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable { onOpenSettings() },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                onClick = onOpenSettings,
             ) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("🎩", style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Vamos terminar de configurar?", fontWeight = FontWeight.Bold)
-                        Text(missingSetup.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                    Text("Abrir ›", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Vamos terminar de configurar?",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            missingSetup.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }
 
         if (waitingAudio > 0) {
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
             ) {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_alarm),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Text(
-                        "⏳ " + if (waitingAudio == 1) "1 áudio esperando a IA" else "$waitingAudio áudios esperando a IA",
+                        if (waitingAudio == 1) "1 áudio esperando a IA" else "$waitingAudio áudios esperando a IA",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     TextButton(onClick = onRetryAudio) { Text("Tentar agora") }
                 }
             }
         }
 
-        DayCard(
+        DayUnifiedSection(
             snapshot = snapshot,
             briefings = briefings,
             doneNow = doneNow,
+            bulletToday = bulletToday,
             toggling = toggling,
             busy = briefBusy,
             onPrepare = onPrepareDay,
-            onToggle = onToggleTask,
-            onOpen = onOpenItem,
+            onToggleTask = onToggleTask,
+            onOpenItem = onOpenItem,
+            onEditEntry = onEditEntry,
+            onOpenCapture = onOpenCapture,
+            onOpenJournal = onOpenJournal,
+            onToggleBullet = { e ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val updated = BulletJournal.toggleDone(context, e.id) ?: return@DayUnifiedSection
+                onBulletChanged()
+                val msg = if (updated.symbol == BulletJournal.BulletSymbol.DONE) "Concluída" else "Reaberta"
+                onUndoMessage(msg, "Desfazer") {
+                    BulletJournal.toggleDone(context, e.id)
+                    onBulletChanged()
+                }
+            },
         )
 
-        OutlinedButton(
-            onClick = { context.startActivity(VoiceActivity.conversationIntent(context)) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("🎤 Conversar por voz") }
-
-        SettingsSection("📓 No caderno hoje") {
-            val openBullet = bulletToday.filterNot { it.isClosed }
-            val hhmm = DateTimeFormatter.ofPattern("HH:mm")
-            if (openBullet.isEmpty()) {
-                Text(
-                    "Nada pendente no Bullet Journal para hoje.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                openBullet.take(5).forEach { e ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            (if (e.priority) "* " else "") + e.symbol.glyph,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (e.priority) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable {
-                                BulletJournal.toggleDone(context, e.id)
-                                onBulletChanged()
-                            }.padding(end = 10.dp, top = 4.dp, bottom = 4.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(e.text, style = MaterialTheme.typography.bodyMedium)
-                            e.reminderTime?.let {
-                                Text("⏰ ${it.format(hhmm)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        if (bills.isNotEmpty()) {
+            CollapsibleCard(
+                title = "Contas a pagar",
+                iconRes = R.drawable.ic_wallet,
+                count = bills.size,
+                urgent = hasUrgentBill,
+                expanded = billsExpanded,
+                onToggle = { billsExpanded = !billsExpanded },
+            ) {
+                val sorted = bills.sortedBy { it.due ?: LocalDate.MAX }
+                sorted.forEachIndexed { idx, b ->
+                    if (idx > 0) SubtleDivider()
+                    val urgent = b.due != null && b.due.isBefore(today.plusDays(1))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (urgent) MaterialTheme.colorScheme.error.copy(alpha = 0.06f)
+                                else Color.Transparent,
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                Bills.badge(b),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                Bills.dueStatus(b.due, today).replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(Bills.displayName(b), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Bills.subtitle(b)?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            b.value?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
-                    }
-                }
-            }
-            TextButton(onClick = onOpenJournal) {
-                Text(if (openBullet.isEmpty()) "➕ Anotar ou criar aviso no caderno ›" else "Abrir caderno ›")
-            }
-        }
-
-        if (bills.isNotEmpty()) {
-            SettingsSection("💸 Contas a pagar") {
-                val today = LocalDate.now()
-                bills.sortedBy { it.due ?: LocalDate.MAX }.forEach { b ->
-                    val urgent = b.due != null && b.due.isBefore(today.plusDays(1))
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (urgent) MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
-                            else MaterialTheme.colorScheme.background,
-                        ),
-                    ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    Bills.badge(b),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    Bills.dueStatus(b.due, today).replaceFirstChar { it.uppercase() },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(Bills.displayName(b), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Bills.subtitle(b)?.let {
-                                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                b.value?.let {
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                    )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Bills.copyActions(b).forEachIndexed { aIdx, action ->
+                                if (aIdx == 0) {
+                                    Button(
+                                        onClick = { QuickActions.launch(context, action) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    ) { Text(action.label) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { QuickActions.launch(context, action) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    ) { Text(action.label) }
                                 }
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center) {
-                                Bills.copyActions(b).forEachIndexed { idx, action ->
-                                    if (idx == 0) {
-                                        Button(onClick = { QuickActions.launch(context, action) }) { Text(action.label) }
-                                    } else {
-                                        OutlinedButton(onClick = { QuickActions.launch(context, action) }) { Text(action.label) }
-                                    }
-                                }
-                                TextButton(onClick = {
-                                    context.startActivity(
-                                        Intent(context, ConfirmActivity::class.java).putExtra(ConfirmActivity.EXTRA_BILL_ID, b.id),
-                                    )
-                                }) { Text("⏰ Lembrar") }
-                                TextButton(onClick = {
-                                    Bills.markPaid(context, b.id)
-                                    Toast.makeText(
-                                        context,
-                                        "✓ Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    onListsChanged(false)
-                                }) { Text("✓ Paga", color = MaterialTheme.colorScheme.primary) }
-                                TextButton(onClick = {
-                                    Bills.dismiss(context, b.id)
-                                    Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
-                                    onListsChanged(false)
-                                }) { Text("✕ Ignorar", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            TextButton(onClick = {
+                                context.startActivity(
+                                    Intent(context, ConfirmActivity::class.java).putExtra(ConfirmActivity.EXTRA_BILL_ID, b.id),
+                                )
+                            }) {
+                                Icon(painterResource(R.drawable.ic_alarm), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Lembrar")
+                            }
+                            TextButton(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                Bills.markPaid(context, b.id)
+                                Toast.makeText(
+                                    context,
+                                    "Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                onListsChanged(false)
+                            }) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Paga", color = MaterialTheme.colorScheme.primary)
+                            }
+                            TextButton(onClick = {
+                                Bills.dismiss(context, b.id)
+                                Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                                onListsChanged(false)
+                            }) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Ignorar", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -272,32 +348,72 @@ internal fun TodayTab(
         }
 
         if (birthdays.isNotEmpty()) {
-            SettingsSection("🎂 Aniversários hoje") {
-                birthdays.forEach { b ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            GroupedSurfaceCard {
+                Row(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_cake),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text("Aniversários hoje", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                birthdays.forEachIndexed { idx, b ->
+                    if (idx > 0) SubtleDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             b.name + (b.age?.let { " · $it anos" } ?: ""),
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = {
-                            QuickActions.launch(
-                                context,
-                                QuickAction(QuickAction.WHATSAPP, "", b.name, Birthdays.greeting(b)),
-                            )
-                        }) { Text("🎉 Parabéns") }
+                        FilledTonalButton(
+                            onClick = {
+                                QuickActions.launch(
+                                    context,
+                                    QuickAction(QuickAction.WHATSAPP, "", b.name, Birthdays.greeting(b)),
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) { Text("Parabéns") }
                     }
                 }
             }
         }
 
         if (parcels.isNotEmpty()) {
-            SettingsSection("📦 Encomendas") {
-                parcels.forEach { p ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            CollapsibleCard(
+                title = "Encomendas",
+                iconRes = R.drawable.ic_package,
+                count = parcels.size,
+                urgent = false,
+                expanded = parcelsExpanded,
+                onToggle = { parcelsExpanded = !parcelsExpanded },
+            ) {
+                parcels.forEachIndexed { idx, p ->
+                    if (idx > 0) SubtleDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Column(Modifier.weight(1f)) {
                             Text(p.code, style = MaterialTheme.typography.titleSmall)
-                            Text(p.origin, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Text(
+                                p.origin,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
                         }
                         TextButton(onClick = {
                             QuickActions.launch(context, QuickAction(QuickAction.TRACK, "", p.code))
@@ -305,23 +421,45 @@ internal fun TodayTab(
                         IconButton(onClick = {
                             Parcels.remove(context, p.code)
                             onListsChanged(false)
-                        }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Remover encomenda",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
         if (suggestions.isNotEmpty()) {
-            SettingsSection("📌 Sugestões para revisar") {
-                val shown = if (showAllSuggestions) suggestions else suggestions.take(3)
-                shown.forEach { s ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            CollapsibleCard(
+                title = "Sugestões para revisar",
+                iconRes = R.drawable.ic_sparkle,
+                count = suggestions.size,
+                urgent = false,
+                expanded = suggestionsExpanded,
+                onToggle = { suggestionsExpanded = !suggestionsExpanded },
+            ) {
+                suggestions.forEachIndexed { idx, s ->
+                    if (idx > 0) SubtleDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Column(
-                            Modifier.weight(1f).clickable {
-                                context.startActivity(
-                                    Intent(context, ConfirmActivity::class.java).putExtra(ConfirmActivity.EXTRA_SUGGESTION_ID, s.id),
-                                )
-                            }.padding(vertical = 6.dp),
+                            Modifier
+                                .weight(1f)
+                                .clickable {
+                                    context.startActivity(
+                                        Intent(context, ConfirmActivity::class.java).putExtra(ConfirmActivity.EXTRA_SUGGESTION_ID, s.id),
+                                    )
+                                }
+                                .padding(vertical = 6.dp),
                         ) {
                             Text(s.title, style = MaterialTheme.typography.titleSmall)
                             Text(
@@ -334,20 +472,23 @@ internal fun TodayTab(
                         IconButton(onClick = {
                             SuggestionStore.remove(context, s.id)
                             onListsChanged(true)
-                        }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                }
-                Row {
-                    if (suggestions.size > 3) {
-                        TextButton(onClick = { showAllSuggestions = !showAllSuggestions }) {
-                            Text(if (showAllSuggestions) "Mostrar menos" else "Ver todas (${suggestions.size})")
+                        }) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Descartar sugestão",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        SuggestionStore.clear(context)
-                        onListsChanged(true)
-                    }) { Text("Limpar todas") }
+                }
+                if (suggestions.size > 1) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = {
+                            SuggestionStore.clear(context)
+                            onListsChanged(true)
+                        }) { Text("Limpar todas") }
+                    }
                 }
             }
         }
@@ -356,20 +497,26 @@ internal fun TodayTab(
             "Atualizado às ${Format.updatedAt(snapshot.updatedAt)}" + if (busy) " · atualizando…" else "",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp),
         )
     }
 }
 
 @Composable
-private fun DayCard(
+private fun DayUnifiedSection(
     snapshot: Snapshot,
     briefings: List<Briefing.Entry>,
     doneNow: List<AgendaItem>,
+    bulletToday: List<BulletJournal.Entry>,
     toggling: String?,
     busy: Boolean,
     onPrepare: () -> Unit,
-    onToggle: (AgendaItem, Boolean) -> Unit,
-    onOpen: (AgendaItem) -> Unit = {},
+    onToggleTask: (AgendaItem, Boolean) -> Unit,
+    onOpenItem: (AgendaItem) -> Unit,
+    onEditEntry: (BulletJournal.Entry) -> Unit,
+    onOpenCapture: () -> Unit,
+    onOpenJournal: () -> Unit,
+    onToggleBullet: (BulletJournal.Entry) -> Unit,
 ) {
     val context = LocalContext.current
     val zone = ZoneId.systemDefault()
@@ -378,11 +525,18 @@ private fun DayCard(
     val brief = briefings.firstOrNull { dateOf(it.time) == today }
     val doneIds = doneNow.mapNotNull { it.taskId }.toSet()
     val dayItems = snapshot.items.filter { it.overdue || dateOf(it.startMillis) == today }
-    val tasks = dayItems.filter { it.source != Source.CALENDAR && it.taskId !in doneIds }
-    val events = dayItems.filter { it.source == Source.CALENDAR }
-    val overdue = tasks.count { it.overdue }
-    val hhmm = DateTimeFormatter.ofPattern("HH:mm")
-    val locale = Locale("pt", "BR")
+    val agendaTasks = dayItems.filter { it.source != Source.CALENDAR && it.taskId !in doneIds }
+    val agendaEvents = dayItems.filter { it.source == Source.CALENDAR }
+    val openBullet = bulletToday.filterNot { it.isClosed }
+    val closedBullet = bulletToday.filter { it.isClosed }
+
+    val totalEvents = agendaEvents.size + openBullet.count { it.symbol == BulletJournal.BulletSymbol.EVENT }
+    val totalTasks = agendaTasks.size + openBullet.count { it.symbol == BulletJournal.BulletSymbol.TASK }
+    val overdue = agendaTasks.count { it.overdue }
+    val totalDone = doneNow.size + closedBullet.count { it.symbol == BulletJournal.BulletSymbol.DONE }
+
+    val hhmm = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val locale = remember { Locale("pt", "BR") }
     val name = remember(snapshot.updatedAt) { Settings(context).userName }
     val hour = LocalTime.now().hour
     val hello = when (hour) {
@@ -393,7 +547,7 @@ private fun DayCard(
     val weather = remember(snapshot.updatedAt) { WeatherSource.load(context) }
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-        Image(painterResource(R.drawable.mascot), contentDescription = null, modifier = Modifier.size(72.dp))
+        Image(painterResource(R.drawable.mascot), contentDescription = null, modifier = Modifier.size(64.dp))
         Spacer(Modifier.width(12.dp))
         Column {
             Text(hello, style = MaterialTheme.typography.headlineMedium)
@@ -406,17 +560,29 @@ private fun DayCard(
         }
     }
 
-    Card(
+    // Conselho do dia editorial
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        color = MaterialTheme.colorScheme.secondaryContainer,
     ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "✦ CONSELHO DO DIA" + (brief?.let { " · ${it.slot.label.lowercase()}" } ?: ""),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.secondary,
-            )
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_sparkle),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    "CONSELHO DO DIA" + (brief?.let { " · ${it.slot.label.lowercase()}" } ?: ""),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
             val advice = brief?.text ?: snapshot.summary.ifBlank { "Ainda não preparei o resumo de hoje." }
             Text(
                 advice,
@@ -428,70 +594,101 @@ private fun DayCard(
                 enabled = !busy,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-            ) { Text(if (busy) "Escrevendo…" else if (brief == null) "Preparar meu dia" else "Conversar de novo") }
+            ) {
+                Text(if (busy) "Escrevendo…" else if (brief == null) "Preparar meu dia" else "Atualizar conselho")
+            }
         }
     }
 
+    // KPIs que acompanham perfeitamente os 5 temas (Creme, Noir, Menta, Caderno, Automático)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        Pill("${events.size}", if (events.size == 1) "evento" else "eventos", Color(0xFFE6E0F5), Modifier.weight(1f))
-        Pill("${tasks.size - overdue}", if (tasks.size - overdue == 1) "tarefa" else "tarefas", Color(0xFFFCE3CF), Modifier.weight(1f))
-        if (overdue > 0) Pill("$overdue", if (overdue == 1) "atrasada" else "atrasadas", Color(0xFFF6D9D4), Modifier.weight(1f))
-        else Pill("${doneNow.size}", if (doneNow.size == 1) "feita" else "feitas", Color(0xFFD9EEDF), Modifier.weight(1f))
+        MetricPill(
+            number = "$totalEvents",
+            label = if (totalEvents == 1) "evento" else "eventos",
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.weight(1f),
+        )
+        MetricPill(
+            number = "$totalTasks",
+            label = if (totalTasks == 1) "tarefa" else "tarefas",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.weight(1f),
+        )
+        if (overdue > 0) {
+            MetricPill(
+                number = "$overdue",
+                label = if (overdue == 1) "atrasada" else "atrasadas",
+                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                contentColor = MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            MetricPill(
+                number = "$totalDone",
+                label = if (totalDone == 1) "feita" else "feitas",
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Para hoje", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
-            if (tasks.isEmpty() && events.isEmpty() && doneNow.isEmpty()) {
-                Text(
-                    "Nada pendente. Aproveite o dia 🍃",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp),
+    // Lista unificada "Seu dia" (Agenda + Todoist + Caderno em um único lugar)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Seu dia", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+        TextButton(onClick = onOpenJournal) {
+            Text("Caderno")
+            Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+    }
+
+    val allEmpty = agendaEvents.isEmpty() && agendaTasks.isEmpty() && openBullet.isEmpty() && doneNow.isEmpty() && closedBullet.isEmpty()
+    if (allEmpty) {
+        EmptyJournalCard(
+            iconRes = R.drawable.ic_calendar,
+            title = "Tudo livre por hoje",
+            subtitle = "Aproveite o respiro ou toque em + para anotar algo rápido.",
+            actionLabel = "Anotar algo",
+            onAction = onOpenCapture,
+        )
+    } else {
+        GroupedSurfaceCard {
+            var printed = 0
+            agendaEvents.forEach { e ->
+                if (printed++ > 0) SubtleDivider()
+                GroupedAgendaRow(item = e, zone = zone, hhmm = hhmm, toggling = toggling, onToggle = onToggleTask, onOpen = onOpenItem)
+            }
+            openBullet.forEach { e ->
+                if (printed++ > 0) SubtleDivider()
+                BulletRowContent(
+                    entry = e,
+                    hhmm = hhmm,
+                    sourceBadge = "Caderno",
+                    onToggleDone = { onToggleBullet(e) },
+                    onClick = { onEditEntry(e) },
                 )
             }
-            events.forEach { e ->
-                ItemRowCard(tint = Color(e.color).copy(alpha = 0.14f), onClick = { onOpen(e) }) {
-                    Box(
-                        Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(Color(e.color).copy(alpha = 0.25f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (e.dateOnly) "dia" else Instant.ofEpochMilli(e.startMillis).atZone(zone).format(hhmm),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(e.title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                        Text("Agenda", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            tasks.forEach { t ->
-                ItemRowCard(
-                    tint = if (t.overdue) MaterialTheme.colorScheme.error.copy(alpha = 0.08f) else MaterialTheme.colorScheme.background,
-                    onClick = { onOpen(t) },
-                ) {
-                    Checkbox(
-                        checked = false,
-                        enabled = toggling != t.taskId && t.taskId != null,
-                        onCheckedChange = { onToggle(t, true) },
-                        colors = CheckboxDefaults.colors(uncheckedColor = MaterialTheme.colorScheme.primary),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(t.title, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (t.overdue) "Atrasada · ${Format.subtitle(t).substringAfter("Atrasada · ")}" else t.source.label,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (t.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+            agendaTasks.forEach { t ->
+                if (printed++ > 0) SubtleDivider()
+                GroupedAgendaRow(item = t, zone = zone, hhmm = hhmm, toggling = toggling, onToggle = onToggleTask, onOpen = onOpenItem)
             }
             doneNow.forEach { t ->
-                ItemRowCard(tint = Color(0xFFD9EEDF).copy(alpha = 0.5f)) {
-                    Checkbox(checked = true, enabled = toggling != t.taskId, onCheckedChange = { onToggle(t, false) })
+                if (printed++ > 0) SubtleDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(0.6f)
+                        .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = true, enabled = toggling != t.taskId, onCheckedChange = { onToggleTask(t, false) })
                     Text(
                         t.title,
                         style = MaterialTheme.typography.bodyMedium,
@@ -500,12 +697,14 @@ private fun DayCard(
                     )
                 }
             }
-            if (doneNow.isNotEmpty()) {
-                Text(
-                    "Concluiu sem querer? Desmarque que ela volta no Todoist.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp),
+            closedBullet.forEach { e ->
+                if (printed++ > 0) SubtleDivider()
+                BulletRowContent(
+                    entry = e,
+                    hhmm = hhmm,
+                    sourceBadge = "Caderno",
+                    onToggleDone = { onToggleBullet(e) },
+                    onClick = { onEditEntry(e) },
                 )
             }
         }
@@ -513,26 +712,92 @@ private fun DayCard(
 }
 
 @Composable
-private fun Pill(number: String, label: String, color: Color, modifier: Modifier = Modifier) {
-    Column(
-        modifier.clip(RoundedCornerShape(22.dp)).background(color).padding(horizontal = 14.dp, vertical = 12.dp),
+private fun CollapsibleCard(
+    title: String,
+    iconRes: Int,
+    count: Int,
+    urgent: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Text(number, style = MaterialTheme.typography.headlineSmall, color = Color(0xFF2A2124))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Color(0xFF5A4B4E))
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painterResource(iconRes),
+                    contentDescription = null,
+                    tint = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (urgent) MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        "$count",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Recolher" else "Expandir",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    )
+                    content()
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun ItemRowCard(
-    tint: Color,
-    onClick: (() -> Unit)? = null,
-    content: @Composable RowScope.() -> Unit,
+private fun MetricPill(
+    number: String,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(tint)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content,
-    )
+    Column(
+        modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(containerColor)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Text(number, style = MaterialTheme.typography.headlineSmall, color = contentColor)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = contentColor.copy(alpha = 0.85f))
+    }
 }

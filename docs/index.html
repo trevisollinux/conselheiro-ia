@@ -1,0 +1,1006 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consigliere · Seu secretário pessoal para Android</title>
+<meta name="description" content="Secretário pessoal para Android com Bullet Journal, filtro anti-promoções para contas e BolePix, memória de gastos e privacidade local. 100% no seu celular.">
+<meta name="theme-color" content="#8A2B3D">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%238A2B3D'/%3E%3Cpath fill='%23E9DCC6' d='M36,37H64A19,19 0,0 1,83 56V62A19,19 0,0 1,64 81H45.3L32,91.8L34.2,80.1A19,19 0,0 1,17 62V56A19,19 0,0 1,36 37Z'/%3E%3Cpath fill='%23FFFFFF' d='M36,38H64A18,18 0,0 1,82 56V62A18,18 0,0 1,64 80H45L33,90L35,79.2A18,18 0,0 1,18 62V56A18,18 0,0 1,36 38Z'/%3E%3Cpath fill='%2326201F' d='M17,39a33,6.5 0,1 0,66 0a33,6.5 0,1 0,-66 0Z'/%3E%3Cpath fill='%2326201F' d='M30.5,38C30.5,26 35,16.5 43,15.2C47,14.6 48,19 50,19C52,19 53,14.6 57,15.2C65,16.5 69.5,26 69.5,38Z'/%3E%3Cpath fill='%238A2B3D' d='M30.8,31H69.2V36.5H30.8Z'/%3E%3Cpath stroke='%2326201F' stroke-width='2.6' stroke-linecap='round' fill='none' d='M37,57.5Q41,53.5 45,57.5M55,57.5Q59,53.5 63,57.5'/%3E%3Cpath fill='%23F29A9A' fill-opacity='0.75' d='M31,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0ZM61,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0Z'/%3E%3Cpath fill='%2326201F' d='M50,64.5C46.5,62.3 41.5,62.8 39,67C43,66 46,68.4 50,67.2C54,68.4 57,66 61,67C58.5,62.8 53.5,62.3 50,64.5Z'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --wine: #8A2B3D;
+    --wine-deep: #3E0F1B;
+    --gold: #C9A24A;
+    --gold-soft: #E8C877;
+    --gold-ink: #8C6A1B;
+    --bg: #FBF5EC;
+    --surface: #FFFFFF;
+    --surface-soft: #F8EBCB;
+    --surface-tint: #F7E3E1;
+    --surface-nav: rgba(251, 245, 236, 0.88);
+    --ink: #2A2124;
+    --muted: #705F63;
+    --line: #E6D8C8;
+    --blush: #F6D9D4;
+    --mint: #D9EEDF;
+    --mint-ink: #1C4A31;
+    --peach: #FCE3CF;
+    --lilac: #E6E0F5;
+    --shadow: 0 20px 48px rgba(62, 15, 27, 0.10);
+    --shadow-sm: 0 8px 24px rgba(62, 15, 27, 0.06);
+    --accent: #8A2B3D;
+    --accent-fg: #FFFFFF;
+    --radius: 24px;
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #141114;
+    --surface: #211C20;
+    --surface-soft: #4A1A26;
+    --surface-tint: #3A2A12;
+    --surface-nav: rgba(20, 17, 20, 0.88);
+    --ink: #F3E9DA;
+    --muted: #BFB2A8;
+    --line: #352D32;
+    --gold-ink: #E8C877;
+    --blush: #462326;
+    --mint: #1F3A2C;
+    --mint-ink: #B7E6C9;
+    --peach: #3E2A1E;
+    --lilac: #2D263E;
+    --shadow: 0 24px 56px rgba(0, 0, 0, 0.45);
+    --shadow-sm: 0 10px 28px rgba(0, 0, 0, 0.30);
+    --accent: #E8C877;
+    --accent-fg: #2B1E00;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141114;
+      --surface: #211C20;
+      --surface-soft: #4A1A26;
+      --surface-tint: #3A2A12;
+      --surface-nav: rgba(20, 17, 20, 0.88);
+      --ink: #F3E9DA;
+      --muted: #BFB2A8;
+      --line: #352D32;
+      --gold-ink: #E8C877;
+      --blush: #462326;
+      --mint: #1F3A2C;
+      --mint-ink: #B7E6C9;
+      --peach: #3E2A1E;
+      --lilac: #2D263E;
+      --shadow: 0 24px 56px rgba(0, 0, 0, 0.45);
+      --shadow-sm: 0 10px 28px rgba(0, 0, 0, 0.30);
+      --accent: #E8C877;
+      --accent-fg: #2B1E00;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: 'Nunito', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .serif {
+    font-family: 'Fraunces', Georgia, serif;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    margin: 0;
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .wrap {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 0 20px;
+  }
+
+  /* Header */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--surface-nav);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 0;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 1.35rem;
+    text-decoration: none !important;
+  }
+  .brand-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    background: var(--wine);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 4px 12px rgba(138, 43, 61, 0.25);
+    flex-shrink: 0;
+  }
+  .brand-icon svg { width: 30px; height: 30px; }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+  .nav-links a {
+    color: var(--ink);
+    font-weight: 700;
+    font-size: 0.94rem;
+    text-decoration: none;
+  }
+  .nav-links a:hover { color: var(--accent); }
+  .nav-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px 20px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-weight: 800;
+    font-size: 0.96rem;
+    border: 1px solid transparent;
+    cursor: pointer;
+    text-decoration: none !important;
+    transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+    white-space: nowrap;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn-primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    box-shadow: 0 10px 24px rgba(138, 43, 61, 0.22);
+  }
+  :root[data-theme="dark"] .btn-primary {
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+  }
+  .btn-outline {
+    background: var(--surface);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+  .btn-sm { padding: 8px 14px; font-size: 0.88rem; }
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 1.05rem;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  /* Hero */
+  .hero {
+    padding: 56px 0 64px;
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 48px;
+    align-items: center;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--surface-soft);
+    color: var(--accent);
+    font-weight: 800;
+    font-size: 0.82rem;
+    letter-spacing: 0.02em;
+    border: 1px solid rgba(201, 162, 74, 0.35);
+    margin-bottom: 18px;
+  }
+  .hero h1 {
+    font-size: clamp(2.2rem, 4.6vw, 3.45rem);
+    color: var(--ink);
+    margin-bottom: 18px;
+  }
+  .hero h1 em {
+    font-style: normal;
+    color: var(--accent);
+  }
+  .hero p.lead {
+    font-size: 1.12rem;
+    color: var(--muted);
+    max-width: 540px;
+    margin: 0 0 28px;
+  }
+  .cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+  }
+  .release-meta {
+    margin-top: 12px;
+    font-size: 0.88rem;
+    color: var(--muted);
+  }
+  .hero-points {
+    margin-top: 24px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px 22px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .hero-points span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Phone mockup */
+  .phone-wrap {
+    display: flex;
+    justify-content: center;
+  }
+  .phone {
+    width: 100%;
+    max-width: 340px;
+    background: var(--bg);
+    border: 8px solid var(--surface);
+    outline: 1px solid var(--line);
+    border-radius: 36px;
+    padding: 16px 14px 14px;
+    box-shadow: var(--shadow);
+  }
+  .phone-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .phone-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 1.1rem;
+  }
+  .phone-logo {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: var(--wine);
+    display: grid;
+    place-items: center;
+  }
+  .phone-logo svg { width: 22px; height: 22px; }
+  .greet {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .greet svg { width: 48px; height: 48px; flex-shrink: 0; }
+  .greet strong {
+    display: block;
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 1.2rem;
+    line-height: 1.15;
+  }
+  .greet small { color: var(--muted); font-size: 0.78rem; }
+  .mock-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 12px;
+    margin-bottom: 10px;
+    box-shadow: var(--shadow-sm);
+  }
+  .mock-advice {
+    background: var(--surface-soft);
+    border-color: rgba(201, 162, 74, 0.35);
+  }
+  .mock-kicker {
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--gold-ink);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+  }
+  .mock-advice p {
+    margin: 0;
+    font-size: 0.86rem;
+    font-weight: 700;
+    line-height: 1.38;
+  }
+  .mock-title {
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--accent);
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mock-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    padding: 4px 0;
+  }
+  .mock-sym {
+    font-weight: 800;
+    color: var(--accent);
+    min-width: 18px;
+  }
+  .mock-sym.prio { color: #B3261E; }
+  .mock-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .mock-btn {
+    font-size: 0.72rem;
+    font-weight: 800;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+  .mock-btn.ghost {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--line);
+  }
+  .mock-btn.muted {
+    background: transparent;
+    color: var(--muted);
+    padding: 5px 6px;
+  }
+  .mock-bill-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .mock-bill-head strong { font-size: 0.86rem; }
+  .mock-bill-head span { font-size: 0.86rem; font-weight: 800; color: var(--ink); }
+  .mock-bill-sub { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+  .mock-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    padding: 6px;
+    border-radius: 16px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    margin-top: 4px;
+    text-align: center;
+    font-size: 0.72rem;
+    font-weight: 800;
+    color: var(--muted);
+  }
+  .mock-tabs .active {
+    background: var(--surface-soft);
+    color: var(--accent);
+    border-radius: 12px;
+    padding: 5px 0;
+  }
+  .mock-tabs span { padding: 5px 0; }
+
+  /* Sections */
+  section {
+    padding: 56px 0;
+  }
+  .section-head {
+    max-width: 660px;
+    margin-bottom: 32px;
+  }
+  .section-head .kicker {
+    font-size: 0.78rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--gold-ink);
+    margin-bottom: 8px;
+  }
+  .section-head h2 {
+    font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+    margin-bottom: 10px;
+  }
+  .section-head p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 1.02rem;
+  }
+
+  /* Features grid */
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 24px;
+    box-shadow: var(--shadow-sm);
+  }
+  .card-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    display: grid;
+    place-items: center;
+    font-size: 1.35rem;
+    margin-bottom: 14px;
+  }
+  .tint-wine { background: var(--surface-tint); }
+  .tint-gold { background: var(--surface-soft); }
+  .tint-mint { background: var(--mint); }
+  .tint-lilac { background: var(--lilac); }
+  .tint-peach { background: var(--peach); }
+  .tint-blush { background: var(--blush); }
+  .card h3 {
+    font-size: 1.2rem;
+    margin-bottom: 8px;
+  }
+  .card p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.95rem;
+  }
+
+  /* Bullet Journal showcase */
+  .bujo-panel {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 28px;
+    padding: 32px;
+    box-shadow: var(--shadow-sm);
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 32px;
+    align-items: center;
+  }
+  .legend-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+  }
+  .legend-item:hover, .legend-item.active {
+    border-color: var(--gold);
+    transform: translateY(-1px);
+  }
+  .legend-glyph {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--surface-soft);
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+    font-size: 1.2rem;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+  .legend-item strong { display: block; font-size: 0.92rem; line-height: 1.2; }
+  .legend-item small { display: block; color: var(--muted); font-size: 0.78rem; }
+  .bujo-demo {
+    background: var(--surface-soft);
+    border: 1px solid rgba(201, 162, 74, 0.35);
+    border-radius: 22px;
+    padding: 22px;
+  }
+  .bujo-input-box {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px 14px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.88rem;
+    margin: 12px 0 14px;
+    color: var(--ink);
+  }
+  .bujo-result {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px 14px;
+    font-size: 0.88rem;
+  }
+  .bujo-pill {
+    display: inline-block;
+    margin-top: 6px;
+    margin-right: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 800;
+    background: var(--mint);
+    color: var(--mint-ink);
+  }
+
+  /* Install steps */
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+  }
+  .step {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 24px;
+    box-shadow: var(--shadow-sm);
+  }
+  .step-num {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    margin-bottom: 12px;
+  }
+  .step h3 { font-size: 1.12rem; margin-bottom: 6px; }
+  .step p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--line);
+    padding: 32px 0 44px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .footer-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    font-weight: 700;
+  }
+  .footer-links a { color: var(--muted); }
+  .footer-links a:hover { color: var(--accent); }
+
+  @media (max-width: 920px) {
+    .hero, .bujo-panel { grid-template-columns: 1fr; }
+    .hero { padding-top: 36px; gap: 36px; }
+    .grid-3, .steps { grid-template-columns: repeat(2, 1fr); }
+    .nav-links { display: none; }
+  }
+  @media (max-width: 600px) {
+    .grid-3, .steps, .legend-grid { grid-template-columns: 1fr; }
+    .bujo-panel { padding: 20px; }
+    .btn { width: 100%; }
+    .nav-actions .btn { width: auto; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand serif" href="#topo">
+      <span class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+          <path fill="#E9DCC6" d="M36,37H64A19,19 0,0 1,83 56V62A19,19 0,0 1,64 81H45.3L32,91.8L34.2,80.1A19,19 0,0 1,17 62V56A19,19 0,0 1,36 37Z"/>
+          <path fill="#FFFFFF" d="M36,38H64A18,18 0,0 1,82 56V62A18,18 0,0 1,64 80H45L33,90L35,79.2A18,18 0,0 1,18 62V56A18,18 0,0 1,36 38Z"/>
+          <path fill="#26201F" d="M17,39a33,6.5 0,1 0,66 0a33,6.5 0,1 0,-66 0Z"/>
+          <path fill="#26201F" d="M30.5,38C30.5,26 35,16.5 43,15.2C47,14.6 48,19 50,19C52,19 53,14.6 57,15.2C65,16.5 69.5,26 69.5,38Z"/>
+          <path fill="#8A2B3D" d="M30.8,31H69.2V36.5H30.8Z"/>
+          <path stroke="#26201F" stroke-width="2.6" stroke-linecap="round" fill="none" d="M37,57.5Q41,53.5 45,57.5M55,57.5Q59,53.5 63,57.5"/>
+          <path fill="#F29A9A" fill-opacity="0.75" d="M31,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0ZM61,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0Z"/>
+          <path fill="#26201F" d="M50,64.5C46.5,62.3 41.5,62.8 39,67C43,66 46,68.4 50,67.2C54,68.4 57,66 61,67C58.5,62.8 53.5,62.3 50,64.5Z"/>
+        </svg>
+      </span>
+      Consigliere
+    </a>
+    <nav class="nav-links" aria-label="Seções">
+      <a href="#recursos">Recursos</a>
+      <a href="#caderno">Caderno</a>
+      <a href="#instalar">Instalar</a>
+      <a href="privacidade.html">Privacidade</a>
+    </nav>
+    <div class="nav-actions">
+      <button class="icon-btn" id="themeToggle" type="button" title="Alternar tema Creme / Noir" aria-label="Alternar tema">◐</button>
+      <a class="btn btn-primary btn-sm" id="navDownload" href="https://github.com/trevisollinux/conselheiro-ia/releases/download/v4.0-76/Consigliere-4.0.apk">Baixar APK</a>
+    </div>
+  </div>
+</header>
+
+<main id="topo">
+  <!-- Hero -->
+  <section class="wrap hero">
+    <div>
+      <div class="badge">🎩 Secretário pessoal para Android · v4.0</div>
+      <h1>Seu secretário pessoal, <em>calmo e direto.</em></h1>
+      <p class="lead">
+        Agenda, Bullet Journal, contas com BolePix e memória de gastos em um único app leve.
+        Ele filtra promoções e newsletters do e-mail e do WhatsApp e guarda tudo só no seu celular.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" id="heroDownload" href="https://github.com/trevisollinux/conselheiro-ia/releases/download/v4.0-76/Consigliere-4.0.apk">
+          ⬇️ Baixar Consigliere 4.0 (.apk)
+        </a>
+        <a class="btn btn-outline" href="https://github.com/trevisollinux/conselheiro-ia" target="_blank" rel="noopener">
+          Ver código no GitHub
+        </a>
+      </div>
+      <div class="release-meta" id="releaseMeta">
+        Versão 4.0 · ~22 MB · Android 8.0 ou superior ·
+        <a href="https://github.com/trevisollinux/conselheiro-ia/releases" target="_blank" rel="noopener">todas as versões</a>
+      </div>
+      <div class="hero-points">
+        <span>✓ Sem servidores próprios</span>
+        <span>✓ Sem anúncios</span>
+        <span>✓ Código aberto</span>
+      </div>
+    </div>
+
+    <div class="phone-wrap" aria-label="Prévia da interface do Consigliere">
+      <div class="phone">
+        <div class="phone-top">
+          <div class="phone-brand serif">
+            <span class="phone-logo" aria-hidden="true">
+              <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+                <path fill="#E9DCC6" d="M36,37H64A19,19 0,0 1,83 56V62A19,19 0,0 1,64 81H45.3L32,91.8L34.2,80.1A19,19 0,0 1,17 62V56A19,19 0,0 1,36 37Z"/>
+                <path fill="#FFFFFF" d="M36,38H64A18,18 0,0 1,82 56V62A18,18 0,0 1,64 80H45L33,90L35,79.2A18,18 0,0 1,18 62V56A18,18 0,0 1,36 38Z"/>
+                <path fill="#26201F" d="M17,39a33,6.5 0,1 0,66 0a33,6.5 0,1 0,-66 0Z"/>
+                <path fill="#26201F" d="M30.5,38C30.5,26 35,16.5 43,15.2C47,14.6 48,19 50,19C52,19 53,14.6 57,15.2C65,16.5 69.5,26 69.5,38Z"/>
+                <path fill="#8A2B3D" d="M30.8,31H69.2V36.5H30.8Z"/>
+                <path stroke="#26201F" stroke-width="2.6" stroke-linecap="round" fill="none" d="M37,57.5Q41,53.5 45,57.5M55,57.5Q59,53.5 63,57.5"/>
+                <path fill="#F29A9A" fill-opacity="0.75" d="M31,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0ZM61,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0Z"/>
+                <path fill="#26201F" d="M50,64.5C46.5,62.3 41.5,62.8 39,67C43,66 46,68.4 50,67.2C54,68.4 57,66 61,67C58.5,62.8 53.5,62.3 50,64.5Z"/>
+              </svg>
+            </span>
+            Consigliere
+          </div>
+          <span style="font-size:.9rem;color:var(--muted)">↻ &nbsp;⚙</span>
+        </div>
+
+        <div class="greet">
+          <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path fill="#E9DCC6" d="M36,37H64A19,19 0,0 1,83 56V62A19,19 0,0 1,64 81H45.3L32,91.8L34.2,80.1A19,19 0,0 1,17 62V56A19,19 0,0 1,36 37Z"/>
+            <path fill="#FFFFFF" d="M36,38H64A18,18 0,0 1,82 56V62A18,18 0,0 1,64 80H45L33,90L35,79.2A18,18 0,0 1,18 62V56A18,18 0,0 1,36 38Z"/>
+            <path fill="#26201F" d="M17,39a33,6.5 0,1 0,66 0a33,6.5 0,1 0,-66 0Z"/>
+            <path fill="#26201F" d="M30.5,38C30.5,26 35,16.5 43,15.2C47,14.6 48,19 50,19C52,19 53,14.6 57,15.2C65,16.5 69.5,26 69.5,38Z"/>
+            <path fill="#8A2B3D" d="M30.8,31H69.2V36.5H30.8Z"/>
+            <path stroke="#26201F" stroke-width="2.6" stroke-linecap="round" fill="none" d="M37,57.5Q41,53.5 45,57.5M55,57.5Q59,53.5 63,57.5"/>
+            <path fill="#F29A9A" fill-opacity="0.75" d="M31,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0ZM61,64a4,4 0,1 0,8 0a4,4 0,1 0,-8 0Z"/>
+            <path fill="#26201F" d="M50,64.5C46.5,62.3 41.5,62.8 39,67C43,66 46,68.4 50,67.2C54,68.4 57,66 61,67C58.5,62.8 53.5,62.3 50,64.5Z"/>
+          </svg>
+          <div>
+            <strong>Buongiorno</strong>
+            <small>2 compromissos · 1 conta hoje</small>
+          </div>
+        </div>
+
+        <div class="mock-card mock-advice">
+          <div class="mock-kicker">✦ Conselho do dia · manhã</div>
+          <p>Priorize a fatura do Mercado Pago (Pix pronto) e o retorno do dentista às 15h. Tarde livre para adiantar o caderno.</p>
+        </div>
+
+        <div class="mock-card">
+          <div class="mock-title">
+            <span>📓 No caderno hoje</span>
+            <span style="font-size:.72rem">Abrir ›</span>
+          </div>
+          <div class="mock-row">
+            <span class="mock-sym prio">* •</span>
+            <span>Ligar para o banco <small style="color:var(--accent);font-weight:700">· ⏰ 10:00</small></span>
+          </div>
+          <div class="mock-row">
+            <span class="mock-sym">○</span>
+            <span>Dentista <small style="color:var(--muted)">· 15:00</small></span>
+          </div>
+          <div class="mock-row">
+            <span class="mock-sym">–</span>
+            <span style="color:var(--muted)">Ideia de presente para o Natal</span>
+          </div>
+        </div>
+
+        <div class="mock-card">
+          <div class="mock-title">
+            <span>💸 Contas a pagar</span>
+            <span style="color:var(--muted);font-weight:700;font-size:.7rem">sem promoções</span>
+          </div>
+          <div class="mock-bill-head">
+            <strong>Mercado Pago</strong>
+            <span>R$ 116,20</span>
+          </div>
+          <div class="mock-bill-sub">Vence 17/12 · BolePix pronto</div>
+          <div class="mock-chip-row">
+            <span class="mock-btn">⚡ Copiar Pix</span>
+            <span class="mock-btn ghost">✓ Paga</span>
+            <span class="mock-btn muted">✕ Ignorar</span>
+          </div>
+        </div>
+
+        <div class="mock-tabs">
+          <span class="active">Hoje</span>
+          <span>Caderno</span>
+          <span>Conversa</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Recursos -->
+  <section id="recursos" class="wrap">
+    <div class="section-head">
+      <div class="kicker">Enxuto e útil no dia a dia</div>
+      <h2>Tudo o que um secretário pessoal precisa — sem excessos.</h2>
+      <p>Na versão 4.0 o Consigliere ficou mais leve, mais rápido e focado no essencial: organizar seu dia, filtrar ruído e lembrar do que importa.</p>
+    </div>
+
+    <div class="grid-3">
+      <article class="card">
+        <div class="card-icon tint-gold">📓</div>
+        <h3>Caderno (Bullet Journal)</h3>
+        <p>Unifica a aba Agenda com um Bullet Journal completo: símbolos rápidos, captura com detecção de data/hora, migração em 1 toque e avisos com notificação (<code>× Feito</code> / <code>⏰ +1h</code>).</p>
+      </article>
+
+      <article class="card">
+        <div class="card-icon tint-wine">💸</div>
+        <h3>Contas, BolePix e Gastos</h3>
+        <p>Lê boletos FEBRABAN e QR Codes Pix direto do PDF ou print. Botão <strong>✕ Ignorar</strong> para falsos positivos e <strong>✓ Paga</strong> salvo na memória de gastos para perguntar <em>“quanto gastamos esse mês?”</em>.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-icon tint-blush">📥</div>
+        <h3>E-mail e WhatsApp sem ruído</h3>
+        <p>Lê a caixa IMAP e notificações bloqueando promoções, newsletters, LinkedIn, avisos de reajuste de preço, chamadas jornalísticas e vendas feitas por você.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-icon tint-lilac">🎤</div>
+        <h3>Texto, voz e foto</h3>
+        <p>Funciona de graça com regras locais no aparelho ou com a sua própria chave de IA (Google Gemini, Anthropic Claude ou OpenAI) para conversar e entender prints.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-icon tint-peach">📦</div>
+        <h3>Encomendas e Aniversários</h3>
+        <p>Códigos de rastreio dos Correios são guardados automaticamente em Encomendas, e aniversários do dia aparecem prontos para mandar parabéns no WhatsApp.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-icon tint-mint">🔒</div>
+        <h3>Privacidade de verdade</h3>
+        <p>Sem servidor próprio, sem conta para criar e sem rastreamento. Chaves, caderno, memória de gastos e histórico ficam só no seu celular, com backup via QR Code.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- Bullet Journal -->
+  <section id="caderno" class="wrap">
+    <div class="bujo-panel">
+      <div>
+        <div class="section-head" style="margin-bottom:20px">
+          <div class="kicker">Aba Caderno</div>
+          <h2>Bullet Journal adaptado ao ritmo do celular.</h2>
+          <p>Toque em um símbolo para ver um exemplo de como ele funciona nas visões <strong>Hoje</strong>, <strong>Semana</strong>, <strong>Futuro</strong> e <strong>Notas</strong>.</p>
+        </div>
+        <div class="legend-grid" id="legendGrid">
+          <div class="legend-item active" data-input="* ligar pro banco amanhã 10h" data-badge="Tarefa prioritária" data-time="⏰ Aviso amanhã às 10:00" data-desc="Vai para o topo do dia seguinte e dispara notificação com botões × Feito e ⏰ +1h.">
+            <span class="legend-glyph">•</span>
+            <div><strong>Tarefa</strong><small>O que fazer</small></div>
+          </div>
+          <div class="legend-item" data-input="× Revisar fatura do cartão" data-badge="Concluída" data-time="Alarme cancelado" data-desc="Toque no símbolo para riscar o item e cancelar automaticamente qualquer aviso pendente.">
+            <span class="legend-glyph">×</span>
+            <div><strong>Concluída</strong><small>Feito com um toque</small></div>
+          </div>
+          <div class="legend-item" data-input="> Levar encomenda aos Correios" data-badge="Migrada" data-time="Movida para amanhã" data-desc="Pendências de dias anteriores aparecem num cartão para trazer para hoje ou jogar para outra data.">
+            <span class="legend-glyph">&gt;</span>
+            <div><strong>Migrada</strong><small>Passada para outro dia</small></div>
+          </div>
+          <div class="legend-item" data-input="< Renovar seguro do carro" data-badge="Agendada" data-time="Registro Futuro · Jan/2027" data-desc="Guarda no mês desejado no Registro Futuro sem poluir a sua lista de hoje.">
+            <span class="legend-glyph">&lt;</span>
+            <div><strong>Agendada</strong><small>Registro Futuro</small></div>
+          </div>
+          <div class="legend-item" data-input="o Dentista sexta 15:30" data-badge="Evento" data-time="⏰ Sexta às 15:30" data-desc="Reconhece o prefixo “o” e o horário automaticamente, junto aos eventos do Google Agenda.">
+            <span class="legend-glyph">○</span>
+            <div><strong>Evento</strong><small>Compromisso marcado</small></div>
+          </div>
+          <div class="legend-item" data-input="- Restaurante novo para testar" data-badge="Nota" data-time="Aba Notas" data-desc="Fica guardada na aba Notas e pode virar tarefa (•) com um único toque quando quiser.">
+            <span class="legend-glyph">–</span>
+            <div><strong>Nota</strong><small>Anotação ou referência</small></div>
+          </div>
+          <div class="legend-item" data-input="* Entregar relatório mensal" data-badge="Prioridade" data-time="Destaque no topo" data-desc="Qualquer item marcado com * sobe para o topo da lista e entra no Conselho do Dia.">
+            <span class="legend-glyph">*</span>
+            <div><strong>Prioridade</strong><small>Destaque importante</small></div>
+          </div>
+          <div class="legend-item" data-input="! Ideia de presente de Natal" data-badge="Ideia" data-time="Salva em Notas" data-desc="Destaca inspirações e lembranças rápidas sem se perder no meio das tarefas.">
+            <span class="legend-glyph">!</span>
+            <div><strong>Ideia</strong><small>Inspiração rápida</small></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bujo-demo">
+        <div class="mock-kicker">Captura rápida</div>
+        <h3 style="font-size:1.25rem">Digite natural — ele entende o aviso.</h3>
+        <div class="bujo-input-box" id="demoInput">* ligar pro banco amanhã 10h</div>
+        <div class="bujo-result">
+          <div style="font-size:1.25rem;line-height:1" id="demoGlyph">•</div>
+          <div>
+            <strong id="demoTitle">Ligar pro banco</strong>
+            <div style="font-size:.82rem;color:var(--muted);margin-top:2px" id="demoDesc">Vai para o topo do dia seguinte e dispara notificação com botões × Feito e ⏰ +1h.</div>
+            <div>
+              <span class="bujo-pill" id="demoBadge">Tarefa prioritária</span>
+              <span class="bujo-pill" id="demoTime" style="background:var(--lilac);color:var(--ink)">⏰ Aviso amanhã às 10:00</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Como instalar -->
+  <section id="instalar" class="wrap">
+    <div class="section-head">
+      <div class="kicker">Sem complicação</div>
+      <h2>Como instalar no Android.</h2>
+      <p>O Consigliere é distribuído diretamente pelo GitHub Releases com assinatura fixa — você pode sempre atualizar instalando por cima.</p>
+    </div>
+
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">1</div>
+        <h3>Baixe o APK</h3>
+        <p>Toque em <strong>Baixar APK</strong> acima para baixar a versão mais recente (<code>Consigliere-4.0.apk</code>) direto do GitHub Releases.</p>
+      </div>
+      <div class="step">
+        <div class="step-num">2</div>
+        <h3>Instale por cima</h3>
+        <p>Abra o arquivo baixado. Se o Android pedir, permita instalar apps pelo navegador ou gerenciador de arquivos. Seus dados continuam salvos.</p>
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <h3>Configure só o que quiser</h3>
+        <p>Conecte Agenda, Todoist, e-mail (IMAP) ou sua chave de IA (Gemini, Claude ou OpenAI) apenas se quiser — o modo automático funciona offline.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap footer-inner">
+    <div>
+      <strong class="serif" style="color:var(--accent);font-size:1.05rem">Consigliere</strong>
+      <span> · feito para ficar leve, privado e direto.</span>
+    </div>
+    <div class="footer-links">
+      <a href="privacidade.html">Privacidade</a>
+      <a href="https://github.com/trevisollinux/conselheiro-ia/blob/main/docs/GUIA.md" target="_blank" rel="noopener">Guia</a>
+      <a href="https://github.com/trevisollinux/conselheiro-ia/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/trevisollinux/conselheiro-ia" target="_blank" rel="noopener">GitHub</a>
+      <a href="figurinhas/">Unusual Stickers</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    // Alternador de tema Creme / Noir
+    const root = document.documentElement;
+    const saved = localStorage.getItem('consigliere_theme');
+    if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);
+
+    document.getElementById('themeToggle').addEventListener('click', function () {
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const current = root.getAttribute('data-theme') || (prefersDark ? 'dark' : 'light');
+      const next = current === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      localStorage.setItem('consigliere_theme', next);
+    });
+
+    // Demonstração interativa da legenda do Bullet Journal
+    const items = document.querySelectorAll('#legendGrid .legend-item');
+    const demoInput = document.getElementById('demoInput');
+    const demoGlyph = document.getElementById('demoGlyph');
+    const demoTitle = document.getElementById('demoTitle');
+    const demoDesc = document.getElementById('demoDesc');
+    const demoBadge = document.getElementById('demoBadge');
+    const demoTime = document.getElementById('demoTime');
+
+    items.forEach(function (el) {
+      el.addEventListener('click', function () {
+        items.forEach(function (i) { i.classList.remove('active'); });
+        el.classList.add('active');
+        const glyph = el.querySelector('.legend-glyph').textContent;
+        const raw = el.getAttribute('data-input') || '';
+        demoInput.textContent = raw;
+        demoGlyph.textContent = glyph;
+        demoTitle.textContent = raw.replace(/^[*!×><o–-]\s*/i, '');
+        demoDesc.textContent = el.getAttribute('data-desc') || '';
+        demoBadge.textContent = el.getAttribute('data-badge') || '';
+        demoTime.textContent = el.getAttribute('data-time') || '';
+      });
+    });
+
+    // Atualiza o botão de download automaticamente com a última release do GitHub
+    fetch('https://api.github.com/repos/trevisollinux/conselheiro-ia/releases/latest')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rel) {
+        if (!rel || !Array.isArray(rel.assets)) return;
+        const apk = rel.assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith('.apk'); });
+        if (!apk || !apk.browser_download_url) return;
+        const label = (rel.name || rel.tag_name || 'Consigliere').replace(/^Consigliere\s*/i, '').trim();
+        const sizeMb = apk.size ? (apk.size / 1048576).toFixed(1).replace('.', ',') + ' MB' : '';
+        document.getElementById('heroDownload').href = apk.browser_download_url;
+        document.getElementById('heroDownload').textContent = '⬇️ Baixar Consigliere ' + label + ' (.apk)';
+        document.getElementById('navDownload').href = apk.browser_download_url;
+        const meta = document.getElementById('releaseMeta');
+        meta.innerHTML = 'Versão ' + label + (sizeMb ? ' · ' + sizeMb : '') +
+          ' · Android 8.0 ou superior · <a href="' + rel.html_url + '" target="_blank" rel="noopener">notas da versão</a>';
+      })
+      .catch(function () {});
+  })();
+</script>
+
+</body>
+</html>

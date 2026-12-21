@@ -3,8 +3,11 @@ package com.trevisolli.agendawidget.ui
 import android.content.Intent
 import android.provider.CalendarContract
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trevisolli.agendawidget.data.AgendaItem
 import com.trevisolli.agendawidget.data.Snapshot
@@ -74,11 +79,14 @@ private enum class QuickTarget(val label: String) {
     TODAY("Hoje"),
     TOMORROW("Amanhã"),
     FUTURE("Futuro"),
+    ;
+
+    fun next(): QuickTarget = entries[(ordinal + 1) % entries.size]
 }
 
 /**
  * Aba Caderno: unifica Agenda/Todoist com o Bullet Journal (• × > < ○ – * !)
- * com captura rápida, migração (>) e avisos com notificação.
+ * em um layout compacto e responsivo para celular.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -155,82 +163,137 @@ fun JournalTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Captura rápida no estilo Bullet Journal
+        // Captura rápida compacta (2 linhas, alto contraste em qualquer tema)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlowRow(
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            placeholder = { Text("Anotar no caderno…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { submitCapture() },
+                            enabled = input.isNotBlank(),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                        ) {
+                            Text("Salvar", maxLines = 1)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         listOf(BulletSymbol.TASK, BulletSymbol.EVENT, BulletSymbol.NOTE).forEach { s ->
-                            FilterChip(
+                            CompactPill(
+                                label = s.glyph,
                                 selected = sym == s,
                                 onClick = { sym = s },
-                                label = { Text("${s.glyph} ${s.label}") },
                             )
                         }
-                        FilterChip(
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        CompactPill(
+                            label = "*",
                             selected = priority,
+                            accentBg = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                            accentFg = MaterialTheme.colorScheme.error,
+                            accentBorder = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
                             onClick = { priority = !priority },
-                            label = { Text("* Prioridade") },
                         )
-                        FilterChip(
+                        CompactPill(
+                            label = "!",
                             selected = inspire,
+                            accentBg = MaterialTheme.colorScheme.secondaryContainer,
+                            accentFg = MaterialTheme.colorScheme.onSecondaryContainer,
+                            accentBorder = MaterialTheme.colorScheme.secondary,
                             onClick = { inspire = !inspire },
-                            label = { Text("! Ideia") },
                         )
-                    }
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        placeholder = { Text("Ex.: ligar pro banco 15h · * entregar docs") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        QuickTarget.entries.forEach { t ->
-                            FilterChip(
-                                selected = target == t,
-                                onClick = {
-                                    target = t
-                                    if (t == QuickTarget.FUTURE) quickTime = null
-                                },
-                                label = { Text(t.label) },
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        CompactPill(
+                            label = "📅 ${target.label}",
+                            selected = target != QuickTarget.TODAY,
+                            onClick = {
+                                target = target.next()
+                                if (target == QuickTarget.FUTURE) quickTime = null
+                            },
+                        )
                         if (target != QuickTarget.FUTURE) {
-                            OutlinedButton(onClick = { showTimePicker = true }) {
-                                Text(quickTime?.let { "⏰ ${it.format(hhmm)}" } ?: "⏰ Aviso")
-                            }
-                        }
-                        Button(onClick = { submitCapture() }, enabled = input.isNotBlank()) {
-                            Text("Anotar")
+                            CompactPill(
+                                label = quickTime?.let { "⏰ ${it.format(hhmm)}" } ?: "⏰",
+                                selected = quickTime != null,
+                                onClick = { showTimePicker = true },
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Navegação entre visões do Caderno
+        // Barra segmentada de visões (sempre em 1 única linha)
         item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 JournalView.entries.forEach { v ->
-                    FilterChip(
-                        selected = view == v,
-                        onClick = { view = v },
-                        label = { Text(v.label) },
-                    )
+                    val selected = view == v
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable { view = v }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = v.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -243,11 +306,12 @@ fun JournalTab(
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.08f)),
                         ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    "🔄 Pendências de dias anteriores (${overdueBullet.size})",
+                                    "🔄 Pendências anteriores (${overdueBullet.size})",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.error,
                                     fontWeight = FontWeight.Bold,
@@ -283,11 +347,19 @@ fun JournalTab(
                 }
                 if (todayBullet.isEmpty()) {
                     item {
-                        Text(
-                            "Nada anotado ainda para hoje. Use a captura rápida acima • ○ –",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Text(
+                                "Nada anotado para hoje.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 } else {
                     items(todayBullet, key = { it.id }) { e ->
@@ -316,7 +388,7 @@ fun JournalTab(
                 }
                 if (todayAgenda.isNotEmpty()) {
                     item {
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text("Agenda e Todoist", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                     }
                     items(todayAgenda) { item ->
@@ -341,7 +413,7 @@ fun JournalTab(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 6.dp),
+                                modifier = Modifier.padding(top = 4.dp),
                             )
                         }
                         if (dayBullet.isEmpty() && dayAgenda.isEmpty()) {
@@ -379,11 +451,19 @@ fun JournalTab(
                 }.sorted()
                 if (months.isEmpty()) {
                     item {
-                        Text(
-                            "Nada no Registro Futuro ainda. Escolha \"Futuro\" na captura acima ou use > para agendar.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Text(
+                                "Nada no Registro Futuro. Toque em 📅 para alternar o destino ou use > para agendar.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 }
                 months.forEach { ym ->
@@ -393,7 +473,7 @@ fun JournalTab(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 6.dp),
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
                     val mb = futureBullet.filter { (it.futureMonth ?: YearMonth.from(it.date).toString()) == ym }
@@ -418,16 +498,32 @@ fun JournalTab(
                 val notes = entries.filter { it.symbol == BulletSymbol.NOTE || it.inspire }.sortedByDescending { it.createdAt }
                 if (notes.isEmpty()) {
                     item {
-                        Text(
-                            "Nenhuma nota (–) ou ideia (!) guardada ainda.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Text(
+                                "Nenhuma nota (–) ou ideia (!) guardada.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 } else {
                     items(notes, key = { "n_${it.id}" }) { e ->
-                        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     (if (e.inspire) "! " else "") + e.symbol.glyph,
                                     style = MaterialTheme.typography.titleMedium,
@@ -454,15 +550,15 @@ fun JournalTab(
             }
         }
 
-        // Legenda discreta no rodapé
+        // Legenda compacta no rodapé
         item {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                "Legenda: • Tarefa   × Concluída   > Migrada   < Agendada   ○ Evento   – Nota   * Prioridade   ! Ideia",
+                "• Tarefa · × Feita · > Migrada · ○ Evento · – Nota · * Prioridade · ! Ideia",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 
@@ -629,6 +725,38 @@ fun JournalTab(
 }
 
 @Composable
+private fun CompactPill(
+    label: String,
+    selected: Boolean,
+    accentBg: Color = MaterialTheme.colorScheme.primary,
+    accentFg: Color = MaterialTheme.colorScheme.onPrimary,
+    accentBorder: Color = MaterialTheme.colorScheme.primary,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) accentBg else MaterialTheme.colorScheme.background
+    val fg = if (selected) accentFg else MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = if (selected) accentBorder else MaterialTheme.colorScheme.outlineVariant
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun BulletEntryRow(
     entry: BulletJournal.Entry,
     onToggleDone: () -> Unit,
@@ -641,13 +769,14 @@ private fun BulletEntryRow(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(
-            containerColor = if (entry.isClosed) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.surfaceContainerHighest,
+            containerColor = if (entry.isClosed) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.surfaceContainer,
         ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -704,38 +833,49 @@ private fun AgendaRow(
     onOpen: (AgendaItem) -> Unit,
 ) {
     val isEvent = item.source == Source.CALENDAR
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(
-                when {
-                    item.overdue -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
-                    isEvent -> Color(item.color).copy(alpha = 0.14f)
-                    else -> MaterialTheme.colorScheme.background
-                },
-            )
-            .clickable { onOpen(item) }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            1.dp,
+            if (item.overdue) MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
+            else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        colors = CardDefaults.cardColors(
+            containerColor = when {
+                item.overdue -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+                isEvent -> Color(item.color).copy(alpha = 0.14f)
+                else -> MaterialTheme.colorScheme.surfaceContainer
+            },
+        ),
     ) {
-        if (item.taskId != null) {
-            Checkbox(checked = false, enabled = toggling != item.taskId, onCheckedChange = { onToggle(item, true) })
-        } else {
-            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpen(item) }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+            if (item.taskId != null) {
+                Checkbox(checked = false, enabled = toggling != item.taskId, onCheckedChange = { onToggle(item, true) })
+            } else {
+                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        "○",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "○",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
+                    item.source.label + if (!item.dateOnly) " · " + Instant.ofEpochMilli(item.startMillis).atZone(zone).format(hhmm) else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (item.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-        Column(Modifier.weight(1f)) {
-            Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                item.source.label + if (!item.dateOnly) " · " + Instant.ofEpochMilli(item.startMillis).atZone(zone).format(hhmm) else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (item.overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

@@ -123,18 +123,84 @@ val APP_DARK_COLORS = darkColorScheme(
     error = Color(0xFFFFB4AB),
 )
 
+/** Menta: verde-folha calmo, papel claro e detalhes em dourado suave. */
+val APP_MINT_COLORS = lightColorScheme(
+    primary = Color(0xFF246144),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD7EFE0),
+    onPrimaryContainer = Color(0xFF103322),
+    secondary = Color(0xFF4C7A63),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE1F3E8),
+    onSecondaryContainer = Color(0xFF163826),
+    tertiary = Color(0xFF8A6B2F),
+    tertiaryContainer = Color(0xFFF5EBD2),
+    onTertiaryContainer = Color(0xFF3E2D0B),
+    background = Color(0xFFF2F8F4),
+    surface = Color(0xFFF2F8F4),
+    onSurface = Color(0xFF17281F),
+    onBackground = Color(0xFF17281F),
+    surfaceVariant = Color.White,
+    onSurfaceVariant = Color(0xFF566B60),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color.White,
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Color.White,
+    outline = Color(0xFFC5DDD0),
+    outlineVariant = Color(0xFFDCECE2),
+    error = Color(0xFFB3261E),
+)
+
+/** Caderno: papel creme pautado com tinta azul-marinho e destaques em ocre. */
+val APP_NOTEBOOK_COLORS = lightColorScheme(
+    primary = Color(0xFF2B4666),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDDE7F3),
+    onPrimaryContainer = Color(0xFF13263D),
+    secondary = Color(0xFFA67C2E),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF5E8BD),
+    onSecondaryContainer = Color(0xFF3E2E08),
+    tertiary = Color(0xFF7D3A3A),
+    tertiaryContainer = Color(0xFFF4DFDD),
+    onTertiaryContainer = Color(0xFF421918),
+    background = Color(0xFFFDF8E6),
+    surface = Color(0xFFFDF8E6),
+    onSurface = Color(0xFF242017),
+    onBackground = Color(0xFF242017),
+    surfaceVariant = Color(0xFFFFFDF5),
+    onSurfaceVariant = Color(0xFF6B6251),
+    surfaceContainerLowest = Color(0xFFFFFDF5),
+    surfaceContainerLow = Color(0xFFFFFDF5),
+    surfaceContainer = Color(0xFFFFFDF5),
+    surfaceContainerHigh = Color(0xFFFFFDF5),
+    surfaceContainerHighest = Color(0xFFFFFDF5),
+    outline = Color(0xFFE2D4AE),
+    outlineVariant = Color(0xFFEDE2C4),
+    error = Color(0xFFB3261E),
+)
+
 fun isDarkTheme(mode: AppTheme, systemDark: Boolean) = when (mode) {
-    AppTheme.LIGHT -> false
+    AppTheme.LIGHT, AppTheme.MINT, AppTheme.NOTEBOOK -> false
     AppTheme.DARK -> true
     AppTheme.SYSTEM -> systemDark
 }
 
-/** Tema do app conforme a escolha nas Configurações (claro, escuro ou do celular). */
+/** Tema do app conforme a escolha nas Configurações (automático, creme, noir, menta ou caderno). */
 @Composable
 fun ConsigliereTheme(content: @Composable () -> Unit) {
-    val dark = isDarkTheme(Settings(LocalContext.current).appTheme, isSystemInDarkTheme())
+    val mode = Settings(LocalContext.current).appTheme
+    val systemDark = isSystemInDarkTheme()
+    val colors = when (mode) {
+        AppTheme.DARK -> APP_DARK_COLORS
+        AppTheme.LIGHT -> APP_COLORS
+        AppTheme.MINT -> APP_MINT_COLORS
+        AppTheme.NOTEBOOK -> APP_NOTEBOOK_COLORS
+        AppTheme.SYSTEM -> if (systemDark) APP_DARK_COLORS else APP_COLORS
+    }
     MaterialTheme(
-        colorScheme = if (dark) APP_DARK_COLORS else APP_COLORS,
+        colorScheme = colors,
         typography = APP_TYPE,
         shapes = androidx.compose.material3.Shapes(
             small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),

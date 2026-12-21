@@ -241,6 +241,15 @@ class BulletJournalTest {
         assertEquals(original.priority, restored.priority)
         assertEquals(original.migratedTo, restored.migratedTo)
     }
+
+    @Test fun temasMentaECadernoSaoClarosENoirEscuro() {
+        assertFalse(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.LIGHT, true))
+        assertFalse(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.MINT, true))
+        assertFalse(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.NOTEBOOK, true))
+        assertTrue(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.DARK, false))
+        assertTrue(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.SYSTEM, true))
+        assertFalse(com.trevisolli.agendawidget.ui.isDarkTheme(com.trevisolli.agendawidget.data.AppTheme.SYSTEM, false))
+    }
 }
 
 class AiUsageTest {

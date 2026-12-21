@@ -367,7 +367,9 @@ enum class WidgetTheme(val label: String) {
 }
 
 enum class AppTheme(val label: String) {
-    SYSTEM("Seguir o celular"),
+    SYSTEM("Automático"),
     LIGHT("Creme"),
     DARK("Noir"),
+    MINT("Menta"),
+    NOTEBOOK("Caderno"),
 }

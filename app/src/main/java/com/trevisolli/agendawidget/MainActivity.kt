@@ -703,6 +703,10 @@ class MainActivity : ComponentActivity() {
             }
             com.trevisolli.agendawidget.ui.settings.GeminiVoiceSettings(aiVersion + resumeCount)
             Section("Tema do app") {
+                Text(
+                    "Aplica o visual escolhido em todo o app.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppTheme.entries.forEach { t ->
                         FilterChip(

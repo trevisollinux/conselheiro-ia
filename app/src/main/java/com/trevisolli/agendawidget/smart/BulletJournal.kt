@@ -93,7 +93,7 @@ object BulletJournal {
         defaultSymbol: BulletSymbol = BulletSymbol.TASK,
         defaultPriority: Boolean = false,
         defaultInspire: Boolean = false,
-        defaultDate: LocalDate? = LocalDate.now(),
+        defaultDate: LocalDate? = null,
         defaultTime: LocalTime? = null,
         futureMonth: String? = null,
         today: LocalDate = LocalDate.now(),
@@ -148,14 +148,14 @@ object BulletJournal {
         val clean = text.trim()
         if (clean.isBlank()) return null
 
-        var targetDate = defaultDate
+        var targetDate = defaultDate ?: today
         var reminderTime = defaultTime
         if (futureMonth == null && defaultTime == null) {
             val parsed = RuleParser.parse(clean, today)
             if (parsed.time != null) {
                 reminderTime = parsed.time
-                if (defaultDate == today && parsed.date != null) targetDate = parsed.date
-            } else if (defaultDate == today && parsed.date != null) {
+                if (targetDate == today && parsed.date != null) targetDate = parsed.date
+            } else if (targetDate == today && parsed.date != null) {
                 targetDate = parsed.date
             }
         }

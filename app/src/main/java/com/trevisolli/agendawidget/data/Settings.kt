@@ -147,6 +147,11 @@ class Settings(context: Context) {
         get() = AppTheme.entries.firstOrNull { it.name == prefs.getString("app_theme", null) } ?: AppTheme.SYSTEM
         set(value) = prefs.edit().putString("app_theme", value.name).apply()
 
+    /** Quando ativo, o fundo do widget segue automaticamente o tema escolhido no app. */
+    var widgetFollowsAppTheme: Boolean
+        get() = prefs.getBoolean("widget_follows_app_theme", false)
+        set(value) = prefs.edit().putBoolean("widget_follows_app_theme", value).apply()
+
     /** Opacidade do fundo do widget, em %. */
     var widgetOpacity: Int
         get() = prefs.getInt("widget_opacity", 70)
@@ -372,4 +377,13 @@ enum class AppTheme(val label: String) {
     DARK("Noir"),
     MINT("Menta"),
     NOTEBOOK("Caderno"),
+    ;
+
+    fun toWidgetTheme(systemDark: Boolean): WidgetTheme = when (this) {
+        LIGHT -> WidgetTheme.LIGHT
+        DARK -> WidgetTheme.DARK
+        MINT -> WidgetTheme.MINT
+        NOTEBOOK -> WidgetTheme.NOTEBOOK
+        SYSTEM -> if (systemDark) WidgetTheme.DARK else WidgetTheme.LIGHT
+    }
 }

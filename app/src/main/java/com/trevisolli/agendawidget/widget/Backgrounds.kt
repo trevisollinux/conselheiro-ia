@@ -20,8 +20,8 @@ object Backgrounds {
     fun render(context: Context, width: Int, height: Int, cornerPx: Float): Result {
         val settings = Settings(context)
         val opacity = settings.widgetOpacity / 100f
-        val theme = settings.widgetTheme
         val night = darkMode(context, settings)
+        val theme = if (settings.widgetFollowsAppTheme) settings.appTheme.toWidgetTheme(night) else settings.widgetTheme
         return paper(theme, width.coerceAtLeast(64), height.coerceAtLeast(64), opacity, cornerPx, night)
     }
 

@@ -40,9 +40,9 @@ internal fun DiagnosticsSettings(refreshKey: Int) {
         val recent = remember(refreshKey, cleared) { FailLog.recentCount(context) }
         Text(
             when {
-                fails.isEmpty() -> "✅ Nenhuma falha registrada."
-                recent == 0 -> "✅ Nada nas últimas 24 h (${fails.size} mais antigas)."
-                else -> "⚠️ $recent falha${if (recent == 1) "" else "s"} nas últimas 24 h."
+                fails.isEmpty() -> "Nenhuma falha registrada."
+                recent == 0 -> "Nada nas últimas 24 h (${fails.size} mais antigas)."
+                else -> "$recent falha${if (recent == 1) "" else "s"} nas últimas 24 h."
             },
         )
         if (fails.isNotEmpty()) {

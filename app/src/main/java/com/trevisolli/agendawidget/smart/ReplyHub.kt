@@ -17,7 +17,7 @@ object ReplyHub {
     private const val TTL = 12 * 3600_000L
     private const val MAX_ENTRIES = 50
 
-    fun key(sender: String) = Places.norm(sender).substringBefore(" (").trim()
+    fun key(sender: String) = BillDetails.norm(sender).substringBefore(" (").trim()
 
     fun remember(sender: String, n: Notification) {
         val action = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return

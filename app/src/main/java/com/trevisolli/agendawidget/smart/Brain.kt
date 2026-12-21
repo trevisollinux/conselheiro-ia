@@ -127,6 +127,37 @@ object Brain {
         RegexOption.IGNORE_CASE,
     )
 
+    private const val CONFIRM_BILL_SYSTEM =
+        "Você classifica se uma mensagem é uma CONTA REAL a pagar agora pelo usuário. " +
+            "Responda APENAS com JSON: {\"is_bill\": bool}. " +
+            "is_bill = true SOMENTE se for fatura, boleto, cobrança ou pedido direto de pagamento que o usuário realmente deve pagar agora. " +
+            "is_bill = false para promoções, ofertas, cursos, descontos, newsletters, notícias, posts de redes sociais, " +
+            "avisos de reajuste de preço ou mudança de assinatura, débito automático, recibos, vendas feitas pelo usuário ou conversas genéricas."
+
+    /** Confirma com o modelo leve se uma cobrança só de texto (sem código de boleto/Pix) é mesmo conta a pagar. */
+    fun confirmBill(context: Context, sender: String, body: String, candidate: Bills.Bill, isEmail: Boolean): Boolean {
+        val s = Settings(context)
+        if (!s.aiLightReady) return true
+        return try {
+            val provider = s.aiProvider
+            val kindLabel = if (isEmail) "e-mail" else "mensagem"
+            val userPrompt = "Origem: $kindLabel de $sender\n" +
+                "Detectado: ${Bills.displayName(candidate)} · ${candidate.value ?: "sem valor"} · ${candidate.due ?: "sem vencimento"}\n\n" +
+                "Conteúdo:\n${body.take(1500)}"
+            val raw = AiClient.complete(
+                provider, s.keyFor(provider), s.effectiveLightModelFor(provider),
+                CONFIRM_BILL_SYSTEM, userPrompt,
+                thinking = AiThinking.NONE,
+                jsonResponse = true,
+            )
+            val json = AiClient.extractJson(raw) ?: return true
+            json.optBoolean("is_bill", true)
+        } catch (e: Exception) {
+            FailLog.add(context, "Triagem de conta (IA)", AiClient.friendly(e))
+            true
+        }
+    }
+
     fun fromNotification(
         context: Context, text: String, origin: String, strict: Boolean = false,
         receivedOn: LocalDate = LocalDate.now(), why: (String) -> Unit = {},
@@ -135,6 +166,12 @@ object Brain {
             val lower = text.lowercase(Locale.ROOT)
             val hasShippingDuty = Regex("\\b(?:envie|postar|postagem|entregar até|despachar)\\b").containsMatchIn(lower)
             if (!hasShippingDuty) return null.also { why("venda/recebimento (não é conta a pagar)") }
+        }
+        if (BillDetails.isPromotionalOrNewsletter(text, origin)) {
+            return null.also { why("promoção/newsletter (ignorado)") }
+        }
+        if (BillDetails.isPriceOrAutoDebitNotice(text)) {
+            return null.also { why("aviso de preço/termos (ignorado)") }
         }
         val r = RuleParser.parse(text, receivedOn)
         val request = hasDirectRequest(text)
@@ -162,7 +199,11 @@ object Brain {
         if (effectiveDate == today && r.time != null && r.time.isBefore(LocalTime.now())) {
             return null.also { why("horário já passou") }
         }
-        val canUseRules = (r.hasKeyword && RuleParser.isStrong(r)) || (request && hasWhen)
+        val canUseRules = if (strict) {
+            EMAIL_COMMITMENT.containsMatchIn(text) && hasWhen
+        } else {
+            (r.hasKeyword && RuleParser.isStrong(r)) || (request && hasWhen)
+        }
         if (!s.aiLightReady) {
             return if (canUseRules) rules(text, origin, receivedOn)
             else null.also { why("sem regra local conclusiva") }

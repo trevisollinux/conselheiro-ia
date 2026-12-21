@@ -32,8 +32,6 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         // Aniversários do dia (uma vez, a partir das 8h).
         runCatching { com.trevisolli.agendawidget.smart.Birthdays.notifyToday(applicationContext) }
             .onFailure { com.trevisolli.agendawidget.smart.FailLog.add(applicationContext, "Aniversários", it) }
-        runCatching { com.trevisolli.agendawidget.smart.Weekly.maybeNotify(applicationContext) }
-            .onFailure { com.trevisolli.agendawidget.smart.FailLog.add(applicationContext, "Revisão da semana", it) }
         // Áudio esperando a IA: garante uma nova tentativa a cada atualização (sem cancelar worker já rodando).
         if (com.trevisolli.agendawidget.smart.VoiceQueue.pending(applicationContext).isNotEmpty()) {
             com.trevisolli.agendawidget.smart.VoiceQueue.schedule(applicationContext)
@@ -48,6 +46,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 .enqueueUniquePeriodicWork("agenda-periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
             watchCalendar(context, ExistingWorkPolicy.KEEP)
             com.trevisolli.agendawidget.smart.MailWorker.schedule(context)
+            com.trevisolli.agendawidget.smart.BulletAlarm.rescheduleAll(context)
         }
 
         fun runNow(context: Context) {

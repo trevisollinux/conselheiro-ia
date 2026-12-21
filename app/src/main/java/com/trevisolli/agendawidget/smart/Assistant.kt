@@ -58,12 +58,15 @@ object Assistant {
         data class Call(val to: String) : Action()
         data class Route(val place: String) : Action()
         data class Track(val code: String) : Action()
-        data class RemindAt(val place: String, val text: String) : Action()
         data class Remember(val fact: String) : Action()
         data class Forget(val about: String) : Action()
         data class Reply(val to: String, val text: String) : Action()
         data class Bill(val payee: String, val value: String?, val due: LocalDate?, val code: String?) : Action()
-        data class SavePlace(val name: String) : Action()
+        data class PayBill(val payee: String, val value: String?, val date: LocalDate?, val note: String?) : Action()
+        data class Bullet(
+            val symbol: String, val text: String, val date: LocalDate?,
+            val time: LocalTime?, val priority: Boolean, val futureMonth: String?,
+        ) : Action()
     }
 
     private data class Plan(val reply: String?, val actions: List<Action>, val heard: String? = null)
@@ -112,32 +115,6 @@ object Assistant {
         } else {
             process(context, null, null, audio to mime, onFarewell = onFarewell, quickVoice = quickVoice, allowPersonalActions = allowPersonalActions)
         }
-    }
-
-    /** Gravação de conversa: resumo + combinados. Se a IA estiver fora, a gravação espera na fila. */
-    suspend fun handleMeeting(context: Context, audio: ByteArray, mime: String): ChatMessage = withContext(Dispatchers.IO) {
-        try {
-            summarizeMeeting(context, audio, mime)
-        } catch (e: java.io.IOException) {
-            VoiceQueue.add(context, audio, mime, meeting = true)
-            val answer = ChatMessage(fromUser = false, text = "⏳ Não deu para resumir agora: ${AiClient.friendly(e)}. Guardei a gravação e resumo assim que der.")
-            ChatStore.add(context, answer)
-            answer
-        } catch (e: Exception) {
-            FailLog.add(context, "Resumo de conversa", e)
-            val answer = ChatMessage(fromUser = false, text = "⚠️ Não deu para resumir: ${AiClient.friendly(e)}")
-            ChatStore.add(context, answer)
-            answer
-        }
-    }
-
-    /** Sem rede de segurança (usado também pela fila). */
-    suspend fun summarizeMeeting(context: Context, audio: ByteArray, mime: String): ChatMessage = withContext(Dispatchers.IO) {
-        val s = Settings(context)
-        if (!s.useAi || s.aiKey.isBlank() || s.aiProvider != AiProvider.GEMINI) {
-            throw IllegalStateException("o resumo de conversas precisa da IA Gemini ligada")
-        }
-        process(context, "🎙️ Conversa gravada", "", audio to mime, meeting = true)
     }
 
     /** Texto longo compartilhado (ex.: conversa exportada do WhatsApp): extrai compromissos, combinados e endereços. */
@@ -197,7 +174,7 @@ object Assistant {
     /** [shown]: o que aparece no balão do usuário; com áudio, vem da transcrição. */
     private suspend fun process(
         context: Context, shown: String?, text: String?, audio: Pair<ByteArray, String>?, image: ByteArray? = null,
-        meeting: Boolean = false, onFarewell: (() -> Unit)? = null, quickVoice: Boolean = false, allowPersonalActions: () -> Boolean = { true },
+        onFarewell: (() -> Unit)? = null, quickVoice: Boolean = false, allowPersonalActions: () -> Boolean = { true },
     ): ChatMessage {
         if (!allowPersonalActions()) return ChatMessage(fromUser = false, text = "Desbloqueie o celular e pergunte de novo.")
         if (onFarewell != null && text?.let(VoiceConversation::isFarewell) == true) {
@@ -212,8 +189,6 @@ object Assistant {
         var plan = if (image != null) {
             // Sem fallback aqui: erro sobe para handleImage, que tenta as regras com o texto lido no aparelho.
             aiPlan(context, text.orEmpty(), items, history, image = image)
-        } else if (meeting && audio != null) {
-            aiPlan(context, "", items, history, audio, meeting = true)
         } else if (audio != null) {
             // Sem fallback: erro sobe para handleAudio.
             aiPlan(context, "", items, history, audio, quickVoice = quickVoice).also {
@@ -234,7 +209,7 @@ object Assistant {
 
         // 2º passo de read_email funciona para texto, áudio e imagem; bloqueia mutações automáticas vindas do corpo do e-mail (prompt injection).
         val lookups = plan.actions.filterIsInstance<Action.ReadEmail>()
-        if (lookups.isNotEmpty() && !meeting) {
+        if (lookups.isNotEmpty()) {
             val queryText = text?.takeIf { it.isNotBlank() } ?: plan.heard.orEmpty()
             val found = lookups.take(2).joinToString("\n") { lookupMessages(context, it.query) }
             val step2 = runCatching {
@@ -242,8 +217,9 @@ object Assistant {
             }.getOrNull()
             if (step2 != null) {
                 val safeActions = step2.actions.filterNot {
-                    it is Action.ReadEmail || it is Action.Bill || it is Action.Remember ||
-                        it is Action.Forget || it is Action.Edit || it is Action.Complete
+                    it is Action.ReadEmail || it is Action.Bill || it is Action.PayBill ||
+                        it is Action.Bullet || it is Action.Remember || it is Action.Forget ||
+                        it is Action.Edit || it is Action.Complete
                 }
                 plan = step2.copy(actions = safeActions, heard = plan.heard ?: step2.heard)
             }
@@ -305,25 +281,29 @@ object Assistant {
                         }
                         done += "💸 ${Bills.label(b)}"
                     }
-                    is Action.RemindAt -> {
-                        // Nome genérico ("mercado") só vale se já foi salvo; endereço ou nome composto dá para procurar no mapa.
-                        val searchable = a.place.trim().contains(' ') || a.place.any { it.isDigit() }
-                        val p = Places.find(context, a.place)
-                            ?: (if (searchable) Places.geocode(context, a.place) else null)?.also { Places.addPlace(context, it) }
-                        if (p == null) {
-                            problems += "ainda não sei onde fica \"${a.place}\". Quando estiver lá, diga \"salvar este lugar como ${a.place}\""
-                        } else {
-                            Places.addReminder(context, p, a.text)
-                            done += "📍 Ao chegar em ${p.name}: ${a.text}"
-                            if (!Places.hasFine(context) || !Places.hasBackground(context)) {
-                                problems += "para avisar com o app fechado, libere a localização \"o tempo todo\" em Configurações → Lugares"
-                            }
-                        }
+                    is Action.PayBill -> {
+                        val saved = Bills.recordManualPaid(context, a.payee, a.value, a.date ?: LocalDate.now(), a.note)
+                        done += "💸 Salvo na memória de gastos: ${Bills.displayName(saved)}" + (saved.value?.let { " · $it" } ?: "")
                     }
-                    is Action.SavePlace -> {
-                        val p = Places.saveHere(context, a.name)
-                        if (p == null) problems += "não consegui pegar sua localização (libere em Configurações → Lugares)"
-                        else done += "📍 Lugar salvo: ${p.name}"
+                    is Action.Bullet -> {
+                        val sym = when (a.symbol.lowercase(locale)) {
+                            "event", "evento" -> BulletJournal.BulletSymbol.EVENT
+                            "note", "nota" -> BulletJournal.BulletSymbol.NOTE
+                            else -> BulletJournal.BulletSymbol.TASK
+                        }
+                        val created = BulletJournal.add(
+                            context,
+                            BulletJournal.Entry(
+                                symbol = sym,
+                                text = a.text.trim().replaceFirstChar { it.uppercase() },
+                                date = if (a.futureMonth != null) null else (a.date ?: LocalDate.now()),
+                                futureMonth = a.futureMonth,
+                                reminderTime = a.time,
+                                priority = a.priority,
+                            ),
+                        )
+                        val timeTag = created.reminderTime?.let { " · ⏰ ${it.format(hhmm)}" }.orEmpty()
+                        done += "📓 No caderno: ${created.symbol.glyph} ${created.text}$timeTag"
                     }
                     is Action.Track -> {
                         Parcels.scan(context, a.code, "Conversa")
@@ -554,27 +534,25 @@ object Assistant {
         RegexOption.IGNORE_CASE,
     )
 
-    private val SAVE_PLACE = Regex("^(salva|salvar|guarda|guardar)\\s+(este|esse|aqui|o)?\\s*(lugar\\s+)?(aqui\\s+)?como\\s+(.+)$", RegexOption.IGNORE_CASE)
-    private val REMIND_AT = Regex(
-        "^quando\\s+(eu\\s+)?(chegar|estiver)\\s+(no|na|em|ao|à|nos|nas)\\s+(.+?)[,]?\\s+(me\\s+)?(lembra|lembre|lembrar|avisa|avise)(\\s+de|\\s+que)?\\s+(.+)$",
-        RegexOption.IGNORE_CASE,
-    )
+    private val BULLET_CMD = Regex("^(?:anota(?:r)?\\s+no\\s+caderno|no\\s+(?:caderno|bullet)|me\\s+avisa(?:r)?\\s+(?:de\\s+|sobre\\s+|que\\s+)?)\\s*[:\\-]?\\s*(.+)$", RegexOption.IGNORE_CASE)
 
     private val REMEMBER = Regex("^(lembra|lembre|anota|anote|guarda|guarde|grava|memoriza)\\s+que\\s+(.+)$", RegexOption.IGNORE_CASE)
     // Restrito a "esquece/esqueça" para não apagar fatos da memória quando a pessoa diz "apaga o dentista".
     private val FORGET = Regex("^(esquece|esqueça|esquecer)\\s+(a |o |da |do |que )?(.+)$", RegexOption.IGNORE_CASE)
 
-    /** Mensagem, ligação, rota, rastreio, lugares e memória sem IA. */
+    /** Mensagem, ligação, rota, rastreio, caderno e memória sem IA. */
     internal fun rulesActionsForTest(text: String): String? = rulesActions(text)?.actions?.firstOrNull()?.toString()
 
     private fun rulesActions(text: String): Plan? {
         val t = text.trim().trimEnd('.', '!')
+        BULLET_CMD.find(t)?.let { m ->
+            val parsed = BulletJournal.parseQuickInput(m.groupValues[1], defaultDate = LocalDate.now())
+            if (parsed != null) {
+                return Plan(null, listOf(Action.Bullet(parsed.symbol.name, parsed.text, parsed.date, parsed.reminderTime, parsed.priority, parsed.futureMonth)))
+            }
+        }
         REMEMBER.find(t)?.let { return Plan(null, listOf(Action.Remember(it.groupValues[2]))) }
         FORGET.find(t)?.let { return Plan(null, listOf(Action.Forget(it.groupValues[3]))) }
-        SAVE_PLACE.find(t)?.let { return Plan(null, listOf(Action.SavePlace(it.groupValues[5]))) }
-        REMIND_AT.find(t)?.let { m ->
-            return Plan(null, listOf(Action.RemindAt(m.groupValues[4], m.groupValues[8].replaceFirstChar { c -> c.uppercase() })))
-        }
         Parcels.find(t).takeIf { it.isNotEmpty() }?.let { codes -> return Plan(null, codes.map { Action.Track(it) }) }
         CALL.find(t)?.let { return Plan(null, listOf(Action.Call(it.groupValues[3]))) }
         ROUTE.find(t)?.let { return Plan(null, listOf(Action.Route(it.groupValues[4]))) }
@@ -599,8 +577,9 @@ object Assistant {
         return Plan("Lista criada!", listOf(Action.Task(name, null, null, subtasks = itens.take(40))))
     }
 
-    /** Sem IA, pergunta sobre algo guardado na memória responde pela memória (exceto perguntas de agenda/data). */
+    /** Sem IA, pergunta sobre gastos ou algo guardado na memória responde diretamente (exceto perguntas de agenda/data). */
     private fun rulesPlanCtx(context: Context, text: String, items: List<AgendaItem>): Plan {
+        Bills.spendingAnswerOffline(Bills.allWithHistory(context), text)?.let { return Plan(it, emptyList()) }
         val n = norm(text)
         if (ASK.containsMatchIn(n) && RuleParser.parse(text).date == null) {
             Memory.search(context, text)?.let { return Plan("🧠 ${it.text}", emptyList()) }
@@ -672,11 +651,13 @@ object Assistant {
             "{\"type\":\"call\",\"to\": nome ou número}; " +
             "{\"type\":\"route\",\"place\": endereço ou nome do lugar}; " +
             "{\"type\":\"track\",\"code\": código de rastreio, ex. AB123456789BR}; " +
-            "{\"type\":\"remind_at_place\",\"place\": nome do lugar (ex. mercado, casa) ou endereço,\"text\": o lembrete}; " +
-            "{\"type\":\"save_place\",\"name\": nome para o lugar onde a pessoa está agora}; " +
+            "{\"type\":\"bullet_add\",\"symbol\":\"task\"|\"event\"|\"note\",\"text\":string,\"date\":\"YYYY-MM-DD\" ou null,\"time\":\"HH:MM\" ou null,\"priority\":bool}; " +
             "{\"type\":\"remember\",\"fact\": fato a guardar}; {\"type\":\"forget\",\"about\": o que esquecer}; " +
             "{\"type\":\"reply\",\"to\": nome de quem mandou a mensagem,\"text\": a resposta pronta}; " +
-            "{\"type\":\"bill\",\"payee\": a quem pagar,\"value\": \"R$ 0,00\" ou null,\"due\": \"YYYY-MM-DD\" ou null,\"code\": linha digitável ou PIX copia e cola, ou null}. " +
+            "{\"type\":\"bill\",\"payee\": a quem pagar,\"value\": \"R$ 0,00\" ou null,\"due\": \"YYYY-MM-DD\" ou null,\"code\": linha digitável ou PIX copia e cola, ou null}; " +
+            "{\"type\":\"pay_bill\",\"payee\": nome da conta ou local pago,\"value\": \"R$ 0,00\" ou null,\"date\": \"YYYY-MM-DD\" ou null,\"note\": descrição opcional ou null}. " +
+            "\"paguei o Mercado Pago\"/\"já paguei a luz de 140 reais\"/\"gastei 85 no mercado\" = pay_bill. " +
+            "Perguntas sobre quanto gastou, contas pagas ou quanto falta pagar: responda usando EXATAMENTE os totais e a lista de <memoria_gastos> e deixe actions vazio. " +
             "\"lembra que…\"/\"anota que…\" (um fato, não uma tarefa) = remember; perguntas sobre fatos guardados: responda pela memória. " +
             "\"responde a Helena que sim\" = reply (use as mensagens recebidas para entender o contexto). " +
             "Promessas e combinados (\"fiquei de mandar o orçamento pro João até sexta\") = create_task com o prazo. " +
@@ -687,8 +668,9 @@ object Assistant {
             "{\"type\":\"read_email\",\"query\": 1 a 3 palavras do remetente ou assunto} e reply vazio; o app busca e te manda o texto. " +
             "\"muda/passa/remarca/renomeia X\" (algo que JÁ existe na lista) = edit_event ou edit_task, nunca criar outro; " +
             "preencha só o que muda. " +
+            "\"anota no caderno…\"/\"coloca no bullet…\"/\"me avisa às 15h de…\" = bullet_add (com time se houver horário). " +
+            "Perguntas sobre o caderno/bullet/notas: responda com base em <bullet_journal>. " +
             "Boleto, PIX ou conta (texto ou imagem) = bill. " +
-            "Use remind_at_place para \"quando eu chegar no X, me lembra de Y\" e save_place para \"salva aqui como X\". " +
             "send_message/call/route/track só preparam um botão; a pessoa confirma. Para \"avisa a Helena que…\", use send_message " +
             "com o texto já escrito do jeito que a pessoa mandaria. " +
             "Regras: se o usuário falar em agenda/calendário, consulta, reunião, exame ou algo para comparecer, use create_event. " +
@@ -711,7 +693,11 @@ object Assistant {
     )
 
     private val MESSAGE_CONTEXT_HINT = Regex(
-        "\\b(e-?mail|gmail|outlook|caixa|mensage[mn]s?|whats|zap|telegram|notifica|chegou|mandou|enviou|escreveu|responde|responder|boleto|conta|pix|fatura|rastreio|encomenda)\\b",
+        "\\b(e-?mail|gmail|outlook|caixa|mensage[mn]s?|whats|zap|telegram|notifica|chegou|mandou|enviou|escreveu|responde|responder|boleto|conta|pix|fatura|rastreio|encomenda|gast\\w*|pagu\\w*|pago|paga|despesa|quanto)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SPENDING_HINT = Regex(
+        "\\b(gast\\w*|pagu\\w*|pago|paga|pagos|pagas|conta|contas|fatura|boleto|pix|despesa|dinheiro|quanto)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val FREE_SLOTS_HINT = Regex("\\b(livre|hor[aá]rio vago|encaixar|dispon[ií]vel|tarde livre|manh[aã] livre)\\b", RegexOption.IGNORE_CASE)
@@ -726,18 +712,17 @@ object Assistant {
         context: Context, text: String, items: List<AgendaItem>, history: List<ChatMessage>,
         audio: Pair<ByteArray, String>? = null,
         image: ByteArray? = null,
-        meeting: Boolean = false,
         /** Texto completo de e-mails/mensagens que a IA pediu (2º passo do read_email). */
         extra: String? = null,
         quickVoice: Boolean = false,
     ): Plan {
         val s = Settings(context)
         val today = LocalDate.now()
-        val conversational = audio == null && image == null && !meeting && isConversation(text)
+        val conversational = audio == null && image == null && isConversation(text)
         val mentionsMessages = audio != null || MESSAGE_CONTEXT_HINT.containsMatchIn(text)
         val includeInbox = extra != null || mentionsMessages || (!quickVoice && conversational)
         // Na conversa por voz rápida não trava esperando conexão IMAP, exceto se a pessoa pedir e-mail explicitamente.
-        if (!meeting && image == null && audio == null && (!quickVoice || text.contains("mail", ignoreCase = true))) {
+        if (image == null && audio == null && (!quickVoice || text.contains("mail", ignoreCase = true))) {
             if (includeInbox) MailSource.peek(context)
         }
         val maxItems = if (quickVoice) 18 else 40
@@ -762,6 +747,17 @@ object Assistant {
                 if (MailSource.configured(context)) append("E-mail (IMAP): ${MailSource.statusLine(context)}\n")
             }
             append(Memory.promptBlock(context))
+            val bulletBlock = BulletJournal.promptBlock(context, today)
+            if (bulletBlock.isNotBlank()) {
+                append("<bullet_journal>\n").append(bulletBlock.replace("</bullet_journal>", "")).append("</bullet_journal>\n")
+            }
+            val includeSpending = !quickVoice || conversational || SPENDING_HINT.containsMatchIn(text)
+            if (includeSpending) {
+                val spendingBlock = Bills.spendingPromptBlock(context, today)
+                if (spendingBlock.isNotBlank()) {
+                    append("<memoria_gastos>\n").append(spendingBlock.replace("</memoria_gastos>", "")).append("</memoria_gastos>\n")
+                }
+            }
             if (!quickVoice || FREE_SLOTS_HINT.containsMatchIn(text)) append(Slots.freeBlock(items))
             if (extra != null) {
                 append("<resultado_busca_referencia>\n")
@@ -773,12 +769,6 @@ object Assistant {
                 recentHistory.forEach { append(if (it.fromUser) "Usuário: " else "Você: ").append(it.text.take(320)).append("\n") }
             }
             when {
-                meeting -> append(
-                    "O ÁUDIO anexo é a gravação de uma conversa do usuário (reunião, consulta, ligação; pode ter várias pessoas). " +
-                        "No reply, faça um resumo em tópicos curtos, sem markdown: assunto; o que foi decidido; combinados " +
-                        "(quem faz o quê e até quando); números, endereços e valores citados. Em actions, crie os eventos e " +
-                        "tarefas dos combinados que são do usuário. Não inclua heard.",
-                )
                 audio != null -> {
                     if (quickVoice) append("Modo voz rápida: responda em 1 a 2 frases faladas, naturais e sem emojis. ")
                     append("Nova mensagem do usuário: no ÁUDIO anexo (pt-BR).")
@@ -824,7 +814,6 @@ object Assistant {
             provider, s.keyFor(provider), model, SYSTEM, prompt, jpeg = image, audio = audio,
             thinking = chosenThinking,
             fastTimeoutMs = when {
-                meeting -> 240_000
                 quickVoice -> 20_000
                 conversational || media -> 60_000
                 else -> 20_000
@@ -883,18 +872,32 @@ object Assistant {
                     )
                     continue
                 }
+                "pay_bill" -> {
+                    val paidDate = a.optStr("date").takeIf { it.length == 10 }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    actions += Action.PayBill(
+                        a.optStr("payee").trim().ifBlank { "Gasto" },
+                        a.optStr("value").takeIf { it.isNotBlank() },
+                        paidDate,
+                        a.optStr("note").takeIf { it.isNotBlank() },
+                    )
+                    continue
+                }
                 "read_email" -> {
                     a.optStr("query").trim().takeIf { it.isNotBlank() }?.let { actions += Action.ReadEmail(it) }
                     continue
                 }
-                "remind_at_place" -> {
-                    val place = a.optStr("place").trim()
+                "bullet_add" -> {
                     val txt = a.optStr("text").trim()
-                    if (place.isNotBlank() && txt.isNotBlank()) actions += Action.RemindAt(place, txt)
-                    continue
-                }
-                "save_place" -> {
-                    a.optStr("name").trim().takeIf { it.isNotBlank() }?.let { actions += Action.SavePlace(it) }
+                    if (txt.isNotBlank()) {
+                        val bDate = a.optStr("date").takeIf { it.length == 10 }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                        val bTime = a.optStr("time").takeIf { it.length >= 4 }?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
+                        actions += Action.Bullet(
+                            a.optStr("symbol").ifBlank { "task" },
+                            txt, bDate, bTime,
+                            a.optBoolean("priority", false),
+                            null,
+                        )
+                    }
                     continue
                 }
             }

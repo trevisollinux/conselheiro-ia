@@ -8,13 +8,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Android 11+: enxergar o serviço de reconhecimento de voz (o mesmo do teclado) -->
     <queries>
@@ -61,19 +56,6 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Modo reunião: grava a conversa em primeiro plano e resume ao parar -->
-        <activity
-            android:name=".MeetingActivity"
-            android:exported="false"
-            android:launchMode="singleTask" />
-        <service
-            android:name=".smart.MeetingService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
-        <service
-            android:name=".smart.WakeVoiceService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
         <!-- Ponte invisível: botão de notificação → WhatsApp, ligar, rota, rastrear -->
         <activity
             android:name=".ActionActivity"
@@ -93,7 +75,6 @@
                 android:resource="@xml/file_paths" />
         </provider>
         <receiver android:name=".smart.SuggestionReceiver" android:exported="false" />
-        <receiver android:name=".smart.GeofenceReceiver" android:exported="false" />
         <receiver android:name=".smart.BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -135,12 +116,6 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
-            </intent-filter>
-            <!-- Gravação de ligação, áudio do WhatsApp ou do gravador → resumo e combinados -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="audio/*" />
             </intent-filter>
             <!-- Aparece no menu de texto selecionado (Copiar · Colar · ConsigliereIA) -->
             <intent-filter>

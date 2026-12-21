@@ -2,7 +2,6 @@ package com.trevisolli.agendawidget.data
 
 import android.content.Context
 import com.trevisolli.agendawidget.smart.FailLog
-import com.trevisolli.agendawidget.smart.NotionScanner
 import com.trevisolli.agendawidget.smart.SuggestionStore
 import com.trevisolli.agendawidget.smart.Summary
 import kotlinx.coroutines.CancellationException
@@ -48,12 +47,6 @@ object AgendaRepository {
             val weatherDeferred = if (settings.city.isNotBlank()) {
                 async { safeCall { WeatherSource.refresh(context) } }
             } else null
-            val artDeferred = if (settings.widgetTheme == WidgetTheme.ART) {
-                async { safeCall { ArtSource.refreshIfDue(context) } }
-            } else null
-            val notionDeferred = if (settings.notionToken.isNotBlank()) {
-                async { safeCall { NotionScanner.scan(context) } }
-            } else null
 
             calDeferred.await()
                 .onSuccess { items += it }
@@ -63,10 +56,6 @@ object AgendaRepository {
                 ?.onFailure { errors += "Todoist: ${it.message?.take(120)}" }
             weatherDeferred?.await()
                 ?.onFailure { errors += "Tempo: ${it.message?.take(80)}" }
-            artDeferred?.await()
-                ?.onFailure { settings.artError = it.message?.take(120).orEmpty() }
-            notionDeferred?.await()
-                ?.onFailure { errors += "Notion: ${it.message?.take(120)}" }
         }
 
         currentCoroutineContext().ensureActive()

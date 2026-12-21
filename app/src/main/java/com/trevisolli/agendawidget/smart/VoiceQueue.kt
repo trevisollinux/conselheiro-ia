@@ -46,27 +46,15 @@ object VoiceQueue {
         else -> "audio/aac"
     }
 
-    /** [meeting]: gravação de conversa (vira resumo), não um comando. */
-    fun add(context: Context, audio: ByteArray, mime: String, meeting: Boolean = false, now: Boolean = false) {
+    fun add(context: Context, audio: ByteArray, mime: String, now: Boolean = false) {
         val ext = extensionFor(mime)
-        File(dir(context), (if (meeting) "m_" else "") + "${System.currentTimeMillis()}.$ext").writeBytes(audio)
-        schedule(context, now = now)
-    }
-
-    /** Move/copia um arquivo já gravado (ex.: reunião) para a fila durável sem ler tudo na UI thread. */
-    fun enqueueFile(context: Context, source: File, mime: String, meeting: Boolean = true, now: Boolean = true) {
-        val ext = extensionFor(mime)
-        val target = File(dir(context), (if (meeting) "m_" else "") + "${System.currentTimeMillis()}.$ext")
-        if (!source.renameTo(target)) {
-            source.copyTo(target, overwrite = true)
-            source.delete()
-        }
+        File(dir(context), "${System.currentTimeMillis()}.$ext").writeBytes(audio)
         schedule(context, now = now)
     }
 
     fun pending(context: Context): List<File> = dir(context).listFiles()?.sortedBy { it.name }.orEmpty()
 
-    /** [now]: tenta já (botão "Tentar agora" ou reunião recém-terminada); senão espera 1 min ou o fim da pausa por limite. */
+    /** [now]: tenta já (botão "Tentar agora"); senão espera 1 min ou o fim da pausa por limite. */
     fun schedule(context: Context, now: Boolean = false) {
         val paused = AiClient.pausedUntil(com.trevisolli.agendawidget.data.Settings(context).effectiveModel) - System.currentTimeMillis()
         val wait = if (now) 0L else maxOf(60_000L, paused)
@@ -109,19 +97,10 @@ class VoiceQueueWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val ctx = applicationContext
         for (file in VoiceQueue.pending(ctx)) {
             val mime = VoiceQueue.mimeFor(file.extension)
-            val isMeeting = file.name.startsWith("m_")
             try {
-                val answer = if (isMeeting) {
-                    Assistant.summarizeMeeting(ctx, file.readBytes(), mime)
-                } else {
-                    Assistant.hear(ctx, file.readBytes(), mime)
-                }
+                val answer = Assistant.hear(ctx, file.readBytes(), mime)
                 file.delete()
-                if (isMeeting) {
-                    Notify.post(ctx, "meeting_done", "Resumos de conversas", 94, "📝 Resumo da conversa", answer.text, answer.actions)
-                } else {
-                    VoiceQueue.notify(ctx, answer.text)
-                }
+                VoiceQueue.notify(ctx, answer.text)
             } catch (e: IOException) {
                 if (isPermanentHttpError(e)) {
                     FailLog.add(ctx, "Áudio guardado", e)

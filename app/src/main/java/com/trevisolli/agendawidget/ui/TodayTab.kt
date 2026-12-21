@@ -1,6 +1,7 @@
 package com.trevisolli.agendawidget.ui
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,9 +47,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.trevisolli.agendawidget.ConfirmActivity
-import com.trevisolli.agendawidget.MeetingActivity
 import com.trevisolli.agendawidget.R
 import com.trevisolli.agendawidget.VoiceActivity
+import com.trevisolli.agendawidget.smart.BulletJournal
 import com.trevisolli.agendawidget.data.AgendaItem
 import com.trevisolli.agendawidget.data.Format
 import com.trevisolli.agendawidget.data.Settings
@@ -88,12 +89,15 @@ internal fun TodayTab(
     birthdays: List<Birthdays.Person>,
     parcels: List<Parcels.Parcel>,
     suggestions: List<Suggestion>,
+    bulletToday: List<BulletJournal.Entry>,
     onOpenSettings: () -> Unit,
     onRetryAudio: () -> Unit,
     onPrepareDay: () -> Unit,
     onToggleTask: (AgendaItem, Boolean) -> Unit,
     onOpenItem: (AgendaItem) -> Unit,
     onListsChanged: (alsoRefreshAgenda: Boolean) -> Unit,
+    onBulletChanged: () -> Unit,
+    onOpenJournal: () -> Unit,
 ) {
     val context = LocalContext.current
     var showAllSuggestions by remember { mutableStateOf(false) }
@@ -154,10 +158,41 @@ internal fun TodayTab(
             modifier = Modifier.fillMaxWidth(),
         ) { Text("🎤 Conversar por voz") }
 
-        OutlinedButton(
-            onClick = { context.startActivity(Intent(context, MeetingActivity::class.java)) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("🎙️ Gravar conversa ou reunião") }
+        SettingsSection("📓 No caderno hoje") {
+            val openBullet = bulletToday.filterNot { it.isClosed }
+            val hhmm = DateTimeFormatter.ofPattern("HH:mm")
+            if (openBullet.isEmpty()) {
+                Text(
+                    "Nada pendente no Bullet Journal para hoje.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                openBullet.take(5).forEach { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            (if (e.priority) "* " else "") + e.symbol.glyph,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (e.priority) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                BulletJournal.toggleDone(context, e.id)
+                                onBulletChanged()
+                            }.padding(end = 10.dp, top = 4.dp, bottom = 4.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(e.text, style = MaterialTheme.typography.bodyMedium)
+                            e.reminderTime?.let {
+                                Text("⏰ ${it.format(hhmm)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = onOpenJournal) {
+                Text(if (openBullet.isEmpty()) "➕ Anotar ou criar aviso no caderno ›" else "Abrir caderno ›")
+            }
+        }
 
         if (bills.isNotEmpty()) {
             SettingsSection("💸 Contas a pagar") {
@@ -216,9 +251,19 @@ internal fun TodayTab(
                                     )
                                 }) { Text("⏰ Lembrar") }
                                 TextButton(onClick = {
-                                    Bills.remove(context, b.id)
+                                    Bills.markPaid(context, b.id)
+                                    Toast.makeText(
+                                        context,
+                                        "✓ Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                     onListsChanged(false)
                                 }) { Text("✓ Paga", color = MaterialTheme.colorScheme.primary) }
+                                TextButton(onClick = {
+                                    Bills.dismiss(context, b.id)
+                                    Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                                    onListsChanged(false)
+                                }) { Text("✕ Ignorar", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }

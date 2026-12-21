@@ -33,12 +33,10 @@ import com.trevisolli.agendawidget.data.CalendarWriter
 import com.trevisolli.agendawidget.data.Range
 import com.trevisolli.agendawidget.data.WidgetTheme
 import com.trevisolli.agendawidget.data.AppTheme
-import com.trevisolli.agendawidget.data.ArtStyle
 import com.trevisolli.agendawidget.data.WeatherSource
 import com.trevisolli.agendawidget.widget.Backgrounds
-import com.trevisolli.agendawidget.widget.LandscapeArt
 import com.trevisolli.agendawidget.ui.ConsigliereTheme
-import com.trevisolli.agendawidget.ui.AgendaTab
+import com.trevisolli.agendawidget.ui.JournalTab
 import com.trevisolli.agendawidget.ui.ChatPanel
 import com.trevisolli.agendawidget.ui.TodayTab
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -106,7 +104,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import com.trevisolli.agendawidget.smart.Briefing
-import com.trevisolli.agendawidget.widget.LandscapeRenderer
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -156,7 +153,7 @@ class MainActivity : ComponentActivity() {
         )
         RefreshWorker.schedule(this)
         Briefing.scheduleAll(this)
-        com.trevisolli.agendawidget.smart.Places.register(this)
+        com.trevisolli.agendawidget.smart.BulletAlarm.rescheduleAll(this)
         setContent {
             ConsigliereTheme {
                 Surface(modifier = Modifier.fillMaxSize()) { AppRoot() }
@@ -210,8 +207,11 @@ class MainActivity : ComponentActivity() {
 
         var detect by remember { mutableStateOf(settings.detectNotifications) }
         var groups by remember { mutableStateOf(settings.notifGroups) }
-        var notionToken by remember { mutableStateOf(settings.notionToken) }
         var suggestionsVersion by remember { mutableStateOf(0) }
+        var bulletVersion by remember { mutableIntStateOf(0) }
+        val bulletEntries by produceState(emptyList<com.trevisolli.agendawidget.smart.BulletJournal.Entry>(), resumeCount, bulletVersion) {
+            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.BulletJournal.all(this@MainActivity) }
+        }
         val suggestions by produceState(emptyList<com.trevisolli.agendawidget.smart.Suggestion>(), resumeCount, snapshot, suggestionsVersion) {
             value = withContext(Dispatchers.IO) { SuggestionStore.all(this@MainActivity) }
         }
@@ -227,37 +227,14 @@ class MainActivity : ComponentActivity() {
         val waitingAudio by produceState(0, resumeCount, snapshot) {
             value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.VoiceQueue.pending(this@MainActivity).size }
         }
-        var placesVersion by remember { mutableStateOf(0) }
-        val savedPlaces by produceState(emptyList<com.trevisolli.agendawidget.smart.Places.Place>(), resumeCount, placesVersion) {
-            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Places.places(this@MainActivity) }
-        }
-        val placeReminders by produceState(emptyList<com.trevisolli.agendawidget.smart.Places.Reminder>(), resumeCount, placesVersion) {
-            value = withContext(Dispatchers.IO) { com.trevisolli.agendawidget.smart.Places.reminders(this@MainActivity) }
-        }
-        var fineOk by remember(resumeCount) { mutableStateOf(com.trevisolli.agendawidget.smart.Places.hasFine(this)) }
-        val bgOk = remember(resumeCount, fineOk) { com.trevisolli.agendawidget.smart.Places.hasBackground(this) }
-        var bgDisclosure by remember { mutableStateOf(false) }
-        val finePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            fineOk = it
-            com.trevisolli.agendawidget.smart.Places.register(this)
-        }
-        val bgPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            placesVersion++
-            com.trevisolli.agendawidget.smart.Places.register(this)
-        }
         var contactsOk by remember { mutableStateOf(com.trevisolli.agendawidget.smart.QuickActions.hasContacts(this)) }
         val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { contactsOk = it }
         val listenerOn = remember(resumeCount) { NotificationWatcher.isEnabled(this) }
 
-
         var theme by remember { mutableStateOf(settings.widgetTheme) }
-        var scene by remember { mutableStateOf(settings.sceneChoice) }
-        var artStyle by remember { mutableStateOf(settings.artStyle) }
-        var rotate by remember { mutableStateOf(settings.rotateMinutes) }
         var cityInput by remember { mutableStateOf(settings.city) }
         var cityStatus by remember { mutableStateOf<String?>(WeatherSource.load(this)?.label) }
         var opacity by remember { mutableStateOf(settings.widgetOpacity) }
-        var artSeed by remember { mutableStateOf(System.currentTimeMillis()) }
         var morningOn by remember { mutableStateOf(settings.briefMorningOn) }
         var morningHour by remember { mutableStateOf(settings.briefMorningHour) }
         var eveningOn by remember { mutableStateOf(settings.briefEveningOn) }
@@ -313,7 +290,6 @@ class MainActivity : ComponentActivity() {
             detect = settings.detectNotifications
             groups = settings.notifGroups
             speakWidgetReplies = settings.speakWidgetReplies
-            notionToken = settings.notionToken
             userName = settings.userName
             cityInput = settings.city
             aiVersion++
@@ -507,12 +483,7 @@ class MainActivity : ComponentActivity() {
                     },
                     actions = {
                         if (!inSettings) {
-                            IconButton(onClick = {
-                                // ↻ também troca a arte do widget.
-                                settings.artFetchedAt = 0
-                                settings.sceneNonce = settings.sceneNonce + 1
-                                refresh()
-                            }, enabled = !busy) {
+                            IconButton(onClick = { refresh() }, enabled = !busy) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Atualizar")
                             }
                             IconButton(onClick = { inSettings = true }) {
@@ -532,7 +503,7 @@ class MainActivity : ComponentActivity() {
                         )
                         NavigationBarItem(
                             selected = tab == 1, onClick = { tab = 1 },
-                            icon = { Icon(Icons.Filled.DateRange, contentDescription = null) }, label = { Text("Agenda") },
+                            icon = { Icon(Icons.Filled.DateRange, contentDescription = null) }, label = { Text("Caderno") },
                         )
                         NavigationBarItem(
                             selected = tab == 2, onClick = { tab = 2 },
@@ -731,7 +702,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             com.trevisolli.agendawidget.ui.settings.GeminiVoiceSettings(aiVersion + resumeCount)
-            com.trevisolli.agendawidget.ui.settings.WakeVoiceSettings(aiVersion + resumeCount)
             Section("Tema do app") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppTheme.entries.forEach { t ->
@@ -787,76 +757,6 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                if (theme == WidgetTheme.ART) {
-                    Text("Estilo", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ArtStyle.entries.forEach { st ->
-                            FilterChip(
-                                selected = artStyle == st,
-                                onClick = {
-                                    artStyle = st
-                                    settings.artStyle = st
-                                    settings.artFetchedAt = 0
-                                    refresh()
-                                },
-                                label = { Text(st.label) },
-                            )
-                        }
-                    }
-                    TextButton(onClick = {
-                        settings.artFetchedAt = 0
-                        refresh()
-                    }) { Text("Trocar obra agora") }
-                    Text(
-                        "Destaques do Met Museum (Nova York), em domínio público." +
-                            settings.artCaption.takeIf { it.isNotBlank() }?.let { "\nAgora: $it" }.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    settings.artError.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                if (theme == WidgetTheme.LANDSCAPE || theme == WidgetTheme.ART) {
-                    Text("Trocar a cada", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(30 to "30 min", 60 to "1 h", 180 to "3 h", 360 to "6 h", 1440 to "1 dia").forEach { (m, label) ->
-                            FilterChip(
-                                selected = rotate == m,
-                                onClick = {
-                                    rotate = m
-                                    settings.rotateMinutes = m
-                                    refresh()
-                                },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
-                if (theme == WidgetTheme.LANDSCAPE) {
-                    Text("Cena", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = scene.isEmpty(),
-                            onClick = {
-                                scene = ""
-                                settings.sceneChoice = ""
-                                refresh()
-                            },
-                            label = { Text("Muda sozinha") },
-                        )
-                        LandscapeArt.Scene.entries.forEach { sc ->
-                            FilterChip(
-                                selected = scene == sc.name,
-                                onClick = {
-                                    scene = sc.name
-                                    settings.sceneChoice = sc.name
-                                    refresh()
-                                },
-                                label = { Text(sc.label) },
-                            )
-                        }
-                    }
-                }
                 Text("Opacidade", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(100, 85, 70, 55, 40).forEach { o ->
@@ -871,10 +771,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Preview(snapshot, artSeed, theme, scene, opacity)
-                if (theme == WidgetTheme.LANDSCAPE && scene.isEmpty()) {
-                    TextButton(onClick = { artSeed = System.nanoTime() }) { Text("Ver outra paisagem") }
-                }
+                Preview(snapshot, theme, opacity)
             }
             Section("Tempo") {
                 Text(
@@ -1101,96 +998,12 @@ class MainActivity : ComponentActivity() {
             }
 
             com.trevisolli.agendawidget.ui.settings.MemorySettings(refreshKey = resumeCount)
-            com.trevisolli.agendawidget.ui.settings.WeeklySettings(onReady = { msg -> scope.launch { snackbar.showSnackbar(msg) } })
-
-            Section("Lugares") {
-                Text(
-                    "Lembretes ao chegar: \"quando eu chegar no mercado, me lembra da lista de compras\". " +
-                        "Para ensinar um lugar, esteja nele e diga \"salva aqui como mercado\" (endereços completos funcionam direto).",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                when {
-                    !fineOk -> OutlinedButton(onClick = { finePermission.launch(Manifest.permission.ACCESS_FINE_LOCATION) }) {
-                        Text("Permitir localização")
-                    }
-                    !bgOk -> OutlinedButton(onClick = { bgDisclosure = true }) { Text("Avisar com o app fechado") }
-                    else -> Text("✅ Localização liberada, inclusive com o app fechado.")
-                }
-                savedPlaces.forEach { pl ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("📍 ${pl.name}", modifier = Modifier.weight(1f))
-                        IconButton(onClick = {
-                            com.trevisolli.agendawidget.smart.Places.removePlace(this@MainActivity, pl.name)
-                            placesVersion++
-                        }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                }
-                placeReminders.forEach { r ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("⏰ ${r.place}: ${r.text}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        IconButton(onClick = {
-                            com.trevisolli.agendawidget.smart.Places.removeReminder(this@MainActivity, r.id)
-                            placesVersion++
-                        }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                }
-                if (bgDisclosure) {
-                    AlertDialog(
-                        onDismissRequest = { bgDisclosure = false },
-                        title = { Text("Localização com o app fechado") },
-                        text = {
-                            Text(
-                                "Para avisar quando você chegar a um lugar salvo, o Consigliere usa sua localização mesmo com o app " +
-                                    "fechado. Ela é usada só no celular, para checar os lugares dos seus lembretes, e não é enviada a " +
-                                    "ninguém. Na próxima tela, escolha \"Permitir o tempo todo\".",
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                bgDisclosure = false
-                                if (Build.VERSION.SDK_INT >= 29) bgPermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                            }) { Text("Continuar") }
-                        },
-                        dismissButton = { TextButton(onClick = { bgDisclosure = false }) { Text("Agora não") } },
-                    )
-                }
-            }
 
             Section("Compartilhar com o Consigliere") {
                 Text(
-                    "Em qualquer app, toque em Compartilhar → Consigliere para virar evento ou tarefa. Vale para texto e print.",
+                    "Em qualquer app, toque em Compartilhar → Consigliere para virar evento, tarefa ou boleto. Vale para texto, PDF e print.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-            }
-            Section("Notion") {
-                OutlinedTextField(
-                    value = notionToken,
-                    onValueChange = { notionToken = it },
-                    label = { Text("Token da integração") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    "1) notion.so/profile/integrations → Nova integração (interna) → copie o \"Internal Integration Secret\".\n" +
-                        "2) Em cada página ou banco de notas que ele pode ler: ••• → Conexões → adicione a integração.\n" +
-                        "A cada atualização ele olha as páginas editadas e sugere o que tiver data (ex.: \"Dentista 22/10 15h\").",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        settings.notionToken = notionToken
-                        settings.notionLastScan = 0
-                        refresh()
-                    }) { Text("Salvar e ler agora") }
-                    if (settings.notionToken.isNotBlank()) {
-                        OutlinedButton(onClick = {
-                            notionToken = ""
-                            settings.notionToken = ""
-                            refresh()
-                        }) { Text("Remover") }
-                    }
-                }
             }
             Section("Levar para outro aparelho") {
                 Text(
@@ -1240,6 +1053,7 @@ class MainActivity : ComponentActivity() {
                         birthdays = birthdays,
                         parcels = parcels,
                         suggestions = suggestions,
+                        bulletToday = bulletEntries.filter { it.date == LocalDate.now() },
                         onOpenSettings = { inSettings = true },
                         onRetryAudio = {
                             com.trevisolli.agendawidget.smart.VoiceQueue.schedule(this@MainActivity, now = true)
@@ -1254,27 +1068,24 @@ class MainActivity : ComponentActivity() {
                             suggestionsVersion++
                             if (alsoRefresh) refresh()
                         },
+                        onBulletChanged = { bulletVersion++ },
+                        onOpenJournal = { tab = 1 },
                     )
 
-                    tab == 1 -> AgendaTab(
+                    tab == 1 -> JournalTab(
                         snapshot = snapshot,
-                        range = range,
-                        onRange = {
-                            range = it
-                            settings.widgetRange = it
-                            refresh()
-                        },
+                        entries = bulletEntries,
                         doneNow = doneNow.values.toList(),
                         toggling = toggling,
-                        onToggle = { item, done -> toggleTask(item, done) },
-                        onMove = { item, to -> moveItem(item, to) },
-                        ranges = shownRanges,
-                        onOpen = { detail = it },
+                        onToggleTask = { item, done -> toggleTask(item, done) },
+                        onOpenItem = { detail = it },
+                        onBulletChanged = { bulletVersion++ },
                     )
 
                     else -> ChatPanel(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
                         onChanged = {
+                            bulletVersion++
                             snapshot = AgendaRepository.load(this@MainActivity)
                             refresh()
                         },
@@ -1320,28 +1131,6 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Banner(seed: Long, opacity: Float) {
-        val art = remember(seed, opacity) {
-            LandscapeRenderer.render(1080, 380, seed + 1, java.time.LocalTime.now().hour, opacity, 48f)
-        }
-        Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(20.dp))) {
-            Image(art.bitmap.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            Column(Modifier.align(Alignment.CenterStart).padding(start = 20.dp)) {
-                Text(
-                    "Consigliere",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = if (art.dark) Color(0xFFFFF8EC) else Color(0xFF1C2A24),
-                )
-                Text(
-                    "🍃 ${art.label}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (art.dark) Color(0xFFE8EEF2) else Color(0xFF3D4E47),
-                )
-            }
-        }
-    }
-
-    @Composable
     private fun GroupTitle(text: String) = com.trevisolli.agendawidget.ui.settings.SettingsGroupTitle(text)
 
     @Composable
@@ -1350,9 +1139,9 @@ class MainActivity : ComponentActivity() {
 
     /** Amostra compacta do widget com o fundo escolhido. */
     @Composable
-    private fun Preview(snapshot: Snapshot, seed: Long, theme: WidgetTheme, scene: String, opacity: Int) {
-        val art = remember(seed, theme, scene, opacity, snapshot.updatedAt) {
-            Backgrounds.render(this, 900, 560, java.time.LocalTime.now().hour, 0f, seed)
+    private fun Preview(snapshot: Snapshot, theme: WidgetTheme, opacity: Int) {
+        val art = remember(theme, opacity, snapshot.updatedAt) {
+            Backgrounds.render(this, 900, 560, 0f)
         }
         val primary = if (art.dark) Color.White else Color(0xFF1C2A24)
         val secondary = if (art.dark) Color(0xFFD6DEE5) else Color(0xFF3D4E47)

@@ -118,44 +118,6 @@ class ConfirmActivity : ComponentActivity() {
             mime == "application/pdf" || streamUri.toString().lowercase().endsWith(".pdf")
         }
 
-        // Áudio (gravação de ligação, áudio do WhatsApp…): lê antes de fechar a tela (permissão do URI acaba com a activity).
-        if (isSend && stored == null && mime.startsWith("audio/")) {
-            val app = applicationContext
-            if (streamUri == null) {
-                Toast.makeText(this, "Não recebi o áudio", Toast.LENGTH_LONG).show()
-                finish()
-                return
-            }
-            Toast.makeText(this, "Ouvindo a gravação… aviso quando o resumo ficar pronto", Toast.LENGTH_LONG).show()
-            lifecycleScope.launch {
-                val prepared = try {
-                    withContext(Dispatchers.IO) {
-                        com.trevisolli.agendawidget.smart.AudioImport.prepare(app, streamUri, mime)
-                    }
-                } catch (e: Exception) {
-                    com.trevisolli.agendawidget.smart.FailLog.add(app, "Áudio compartilhado", e)
-                    com.trevisolli.agendawidget.smart.Notify.post(
-                        app, "meeting_done", "Resumos de conversas", 94,
-                        "⚠️ Não consegui ouvir o áudio", e.message ?: "erro", emptyList(),
-                    )
-                    finish()
-                    return@launch
-                }
-                finish()
-                com.trevisolli.agendawidget.smart.Background.scope.launch {
-                    val (title, text, actions) = try {
-                        val answer = com.trevisolli.agendawidget.smart.Assistant.handleMeeting(app, prepared.first, prepared.second)
-                        Triple("📝 Resumo do áudio", answer.text, answer.actions)
-                    } catch (e: Exception) {
-                        com.trevisolli.agendawidget.smart.FailLog.add(app, "Áudio compartilhado", e)
-                        Triple("⚠️ Não consegui ouvir o áudio", e.message ?: "erro", emptyList())
-                    }
-                    com.trevisolli.agendawidget.smart.Notify.post(app, "meeting_done", "Resumos de conversas", 94, title, text, actions)
-                }
-            }
-            return
-        }
-
         // Arquivo de texto ou .zip (ex.: "Exportar conversa" do WhatsApp): lê fora da UI thread e extrai combinados.
         val doc: Uri? = if (isSend && image == null && pdf == null) streamUri else null
         if (doc != null && stored == null) {
@@ -554,6 +516,22 @@ class ConfirmActivity : ComponentActivity() {
                                     OutlinedButton(onClick = { QuickActions.launch(this@ConfirmActivity, action) }) { Text(action.label) }
                                 }
                             }
+                            TextButton(onClick = {
+                                Bills.markPaid(this@ConfirmActivity, b.id)
+                                RefreshWorker.runNow(this@ConfirmActivity)
+                                Toast.makeText(
+                                    this@ConfirmActivity,
+                                    "✓ Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                finish()
+                            }) { Text("✓ Marcar como paga", color = MaterialTheme.colorScheme.primary) }
+                            TextButton(onClick = {
+                                Bills.dismiss(this@ConfirmActivity, b.id)
+                                RefreshWorker.runNow(this@ConfirmActivity)
+                                Toast.makeText(this@ConfirmActivity, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                                finish()
+                            }) { Text("✕ Ignorar (não é conta)", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                     }
                 }

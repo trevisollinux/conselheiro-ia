@@ -453,10 +453,6 @@ fun ChatPanel(modifier: Modifier = Modifier, autoVoice: Boolean = false, onChang
                             cameraPermission.launch(Manifest.permission.CAMERA)
                         }
                     })
-                    androidx.compose.material3.DropdownMenuItem(text = { Text("🎙️ Gravar conversa ou reunião") }, onClick = {
-                        photoMenu = false
-                        context.startActivity(Intent(context, com.trevisolli.agendawidget.MeetingActivity::class.java))
-                    })
                     androidx.compose.material3.DropdownMenuItem(text = { Text("🧹 Limpar conversa") }, onClick = {
                         photoMenu = false
                         ChatStore.clear(context)

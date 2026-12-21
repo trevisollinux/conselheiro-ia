@@ -2,13 +2,6 @@
 -keep class com.trevisolli.agendawidget.** { *; }
 -dontwarn com.trevisolli.agendawidget.**
 
-# Vosk e JNA (carregados via JNI/reflexão para ativação por voz)
--keep class com.sun.jna.** { *; }
--keep class * implements com.sun.jna.** { *; }
--keep class org.vosk.** { *; }
--dontwarn com.sun.jna.**
--dontwarn java.awt.**
-
 # JavaMail / Jakarta Activation (IMAP carregado dinamicamente por nome de classe)
 -keep class javax.mail.** { *; }
 -keep class javax.activation.** { *; }

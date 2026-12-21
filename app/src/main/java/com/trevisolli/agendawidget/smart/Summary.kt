@@ -76,8 +76,10 @@ object Summary {
         val list = if (relevant.isEmpty()) "(nada agendado para hoje e amanhã)" else relevant.joinToString("\n") {
             "- ${it.title} (${Format.subtitle(it)})"
         }
+        val bulletBlock = BulletJournal.promptBlock(context, today)
         val prompt = "Agora: ${java.time.LocalDateTime.now(zone).format(DateTimeFormatter.ofPattern("EEEE dd/MM HH:mm", java.util.Locale("pt", "BR")))}\n" +
             "Itens (atrasadas, hoje e amanhã):\n$list" +
+            (if (bulletBlock.isNotBlank()) "\n$bulletBlock" else "") +
             (weather?.let { "\n" + WeatherSource.forecastLine(it) } ?: "") +
             (advice?.let { "\nConselho de tempo já calculado: $it" } ?: "")
         return try {

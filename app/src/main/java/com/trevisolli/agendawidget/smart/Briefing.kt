@@ -70,6 +70,7 @@ object Briefing {
         val weather = WeatherSource.load(context)
         val advice = weather?.let { WeatherSource.advice(it, snapshot.items) }
         val inbox = InboxStore.recent(context, hours = if (slot == Slot.MORNING) 14 else 12)
+        val bulletBlock = BulletJournal.promptBlock(context, today)
         val ruleText = when (slot) {
             Slot.MORNING -> morningRules(snapshot.items, today, zone)
             Slot.EVENING -> eveningRules(snapshot.items, completed, today, zone)
@@ -84,6 +85,7 @@ object Briefing {
                 aiPrompt(slot, snapshot.items, completed, today, zone) +
                     (weather?.let { WeatherSource.forecastLine(it) + "\n" } ?: "") +
                     (advice?.let { "Conselho de tempo: $it\n" } ?: "") +
+                    bulletBlock +
                     InboxStore.promptBlock(inbox),
             ).trim()
             text.ifBlank { ruleText }

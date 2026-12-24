@@ -1,8 +1,10 @@
 package com.trevisolli.agendawidget.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -14,8 +16,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.trevisolli.agendawidget.ui.BillOriginSheet
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +40,7 @@ internal fun MemorySettings(refreshKey: Int) {
     var version by remember { mutableIntStateOf(0) }
     val facts = remember(refreshKey, version) { Memory.all(context) }
     val paidBills = remember(refreshKey, version) { Bills.paidHistory(context) }
+    var inspectingBill by remember { mutableStateOf<Bills.Bill?>(null) }
     SettingsSection("Memória") {
         Text(
             "Diga \"lembra que a senha do Wi-Fi da mãe é…\" e depois pergunte \"qual a senha do Wi-Fi da mãe?\". Fica só no celular.",
@@ -85,7 +90,12 @@ internal fun MemorySettings(refreshKey: Int) {
             }
             paidBills.take(30).forEach { b ->
                 val day = Instant.ofEpochMilli(b.paidAt ?: b.addedAt).atZone(zone).toLocalDate().format(dateFmt)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .clickable { inspectingBill = b }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         "$day · ${Bills.displayName(b)} · ${b.value ?: "sem valor"}",
                         style = MaterialTheme.typography.bodySmall,
@@ -105,5 +115,13 @@ internal fun MemorySettings(refreshKey: Int) {
                 }
             }
         }
+    }
+
+    inspectingBill?.let { b ->
+        BillOriginSheet(
+            bill = b,
+            readOnly = true,
+            onDismiss = { inspectingBill = null },
+        )
     }
 }

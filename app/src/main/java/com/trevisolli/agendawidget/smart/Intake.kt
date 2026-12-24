@@ -14,6 +14,8 @@ object Intake {
         receivedAt: Long = System.currentTimeMillis(), conversationContext: String? = null,
         paymentContext: String? = null,
         senderAddress: String? = null, isBulkHeader: Boolean = false,
+        sourceSubject: String? = null, sourceUrl: String? = null,
+        pdfBytes: ByteArray? = null, pdfName: String? = null,
     ) {
         val label = if (sender.isBlank()) origin else "$origin · $sender"
         val groupIgnored = isGroup && !Settings(context).notifGroups
@@ -38,7 +40,16 @@ object Intake {
                 }
             }
         } else detectedBills
-        val bills = Bills.recordDetected(context, approvedBills, receivedAt, sourceId)
+        val meta = Bills.OriginMeta(
+            origin = origin,
+            senderAddress = senderAddress,
+            sourceSubject = sourceSubject,
+            sourceSnippet = Bills.cleanSnippet(paymentText),
+            sourceUrl = sourceUrl ?: Bills.extractSourceUrl(paymentText),
+            pdfBytes = pdfBytes,
+            pdfName = pdfName,
+        )
+        val bills = Bills.recordDetected(context, approvedBills, receivedAt, sourceId, meta)
         bills.fresh.forEach { Bills.notify(context, it) }
 
         val automatedEmail = isEmail && (

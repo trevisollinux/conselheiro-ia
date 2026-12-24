@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,7 +86,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Aba Hoje v4.1: dia unificado (Agenda + Todoist + Caderno), KPIs adaptáveis aos 5 temas e triagem compacta. */
+/** Rótulos curtos da triagem silenciosa dentro do Conselho do Dia (sem ruído quando zerado). */
+internal fun silentTriageLabels(urgentBills: Int, overdueBullet: Int, pendingSuggestions: Int): List<String> = buildList {
+    if (urgentBills > 0) add(if (urgentBills == 1) "1 conta vencendo" else "$urgentBills contas vencendo")
+    if (overdueBullet > 0) add(if (overdueBullet == 1) "1 pendência de ontem" else "$overdueBullet pendências anteriores")
+    if (pendingSuggestions > 0) add(if (pendingSuggestions == 1) "1 sugestão para revisar" else "$pendingSuggestions sugestões para revisar")
+}
+
+/** Aba Hoje v4.2: edição radical — direto no Conselho + triagem silenciosa + Seu dia na primeira dobra. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TodayTab(
@@ -102,6 +110,7 @@ internal fun TodayTab(
     parcels: List<Parcels.Parcel>,
     suggestions: List<Suggestion>,
     bulletToday: List<BulletJournal.Entry>,
+    overdueBulletCount: Int = 0,
     onOpenSettings: () -> Unit,
     onRetryAudio: () -> Unit,
     onPrepareDay: () -> Unit,
@@ -117,7 +126,8 @@ internal fun TodayTab(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val today = LocalDate.now()
-    val hasUrgentBill = remember(bills, today) { bills.any { it.due != null && it.due.isBefore(today.plusDays(1)) } }
+    val urgentBillsCount = remember(bills, today) { bills.count { it.due != null && it.due.isBefore(today.plusDays(1)) } }
+    val hasUrgentBill = urgentBillsCount > 0
 
     var billsExpanded by remember(bills.size, hasUrgentBill) { mutableStateOf(bills.size <= 2 || hasUrgentBill) }
     var parcelsExpanded by remember { mutableStateOf(false) }
@@ -210,9 +220,14 @@ internal fun TodayTab(
             briefings = briefings,
             doneNow = doneNow,
             bulletToday = bulletToday,
+            urgentBillsCount = urgentBillsCount,
+            overdueBulletCount = overdueBulletCount,
+            pendingSuggestionsCount = suggestions.size,
             toggling = toggling,
             busy = briefBusy,
             onPrepare = onPrepareDay,
+            onOpenBills = { billsExpanded = true },
+            onOpenSuggestions = { suggestionsExpanded = true },
             onToggleTask = onToggleTask,
             onOpenItem = onOpenItem,
             onEditEntry = onEditEntry,
@@ -502,15 +517,21 @@ internal fun TodayTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayUnifiedSection(
     snapshot: Snapshot,
     briefings: List<Briefing.Entry>,
     doneNow: List<AgendaItem>,
     bulletToday: List<BulletJournal.Entry>,
+    urgentBillsCount: Int,
+    overdueBulletCount: Int,
+    pendingSuggestionsCount: Int,
     toggling: String?,
     busy: Boolean,
     onPrepare: () -> Unit,
+    onOpenBills: () -> Unit,
+    onOpenSuggestions: () -> Unit,
     onToggleTask: (AgendaItem, Boolean) -> Unit,
     onOpenItem: (AgendaItem) -> Unit,
     onEditEntry: (BulletJournal.Entry) -> Unit,
@@ -529,11 +550,13 @@ private fun DayUnifiedSection(
     val agendaEvents = dayItems.filter { it.source == Source.CALENDAR }
     val openBullet = bulletToday.filterNot { it.isClosed }
     val closedBullet = bulletToday.filter { it.isClosed }
-
-    val totalEvents = agendaEvents.size + openBullet.count { it.symbol == BulletJournal.BulletSymbol.EVENT }
-    val totalTasks = agendaTasks.size + openBullet.count { it.symbol == BulletJournal.BulletSymbol.TASK }
-    val overdue = agendaTasks.count { it.overdue }
-    val totalDone = doneNow.size + closedBullet.count { it.symbol == BulletJournal.BulletSymbol.DONE }
+    val triageItems = buildList {
+        val labels = silentTriageLabels(urgentBillsCount, overdueBulletCount, pendingSuggestionsCount)
+        var i = 0
+        if (urgentBillsCount > 0) add(Triple(labels[i++], true, onOpenBills))
+        if (overdueBulletCount > 0) add(Triple(labels[i++], false, onOpenJournal))
+        if (pendingSuggestionsCount > 0) add(Triple(labels[i], false, onOpenSuggestions))
+    }
 
     val hhmm = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val locale = remember { Locale("pt", "BR") }
@@ -560,13 +583,15 @@ private fun DayUnifiedSection(
         }
     }
 
-    // Conselho do dia editorial
+    // Conselho do dia editorial — sem botão pesado, com triagem silenciosa viva
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
     ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -582,60 +607,77 @@ private fun DayUnifiedSection(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.secondary,
                 )
+                Spacer(Modifier.weight(1f))
+                if (busy) {
+                    Text(
+                        "Escrevendo…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                } else if (brief != null || snapshot.summary.isNotBlank()) {
+                    IconButton(
+                        onClick = onPrepare,
+                        enabled = !busy,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Atualizar conselho",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
             val advice = brief?.text ?: snapshot.summary.ifBlank { "Ainda não preparei o resumo de hoje." }
             Text(
                 advice,
                 style = if (advice.length > 120) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(end = 8.dp),
             )
-            Button(
-                onClick = onPrepare,
-                enabled = !busy,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-            ) {
-                Text(if (busy) "Escrevendo…" else if (brief == null) "Preparar meu dia" else "Atualizar conselho")
+            if (brief == null && snapshot.summary.isBlank() && !busy) {
+                FilledTonalButton(
+                    onClick = onPrepare,
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text("Preparar meu dia")
+                }
+            }
+            if (triageItems.isNotEmpty()) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f),
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(end = 8.dp),
+                ) {
+                    triageItems.forEach { (label, urgent, onClick) ->
+                        Surface(
+                            onClick = onClick,
+                            shape = RoundedCornerShape(50),
+                            color = if (urgent) MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (urgent) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    // KPIs que acompanham perfeitamente os 5 temas (Creme, Noir, Menta, Caderno, Automático)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        MetricPill(
-            number = "$totalEvents",
-            label = if (totalEvents == 1) "evento" else "eventos",
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.weight(1f),
-        )
-        MetricPill(
-            number = "$totalTasks",
-            label = if (totalTasks == 1) "tarefa" else "tarefas",
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.weight(1f),
-        )
-        if (overdue > 0) {
-            MetricPill(
-                number = "$overdue",
-                label = if (overdue == 1) "atrasada" else "atrasadas",
-                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                contentColor = MaterialTheme.colorScheme.error,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            MetricPill(
-                number = "$totalDone",
-                label = if (totalDone == 1) "feita" else "feitas",
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-
-    // Lista unificada "Seu dia" (Agenda + Todoist + Caderno em um único lugar)
+    // Lista unificada "Seu dia" direto na primeira dobra
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -780,24 +822,5 @@ private fun CollapsibleCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MetricPill(
-    number: String,
-    label: String,
-    containerColor: Color,
-    contentColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(containerColor)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        Text(number, style = MaterialTheme.typography.headlineSmall, color = contentColor)
-        Text(label, style = MaterialTheme.typography.labelMedium, color = contentColor.copy(alpha = 0.85f))
     }
 }

@@ -678,6 +678,9 @@ class MainActivity : ComponentActivity() {
                         parcels = parcels,
                         suggestions = suggestions,
                         bulletToday = bulletEntries.filter { it.date == LocalDate.now() },
+                        overdueBulletCount = bulletEntries.count {
+                            it.symbol == BulletJournal.BulletSymbol.TASK && it.date != null && it.date.isBefore(LocalDate.now())
+                        },
                         onOpenSettings = {
                             settingsCategory = null
                             inSettings = true

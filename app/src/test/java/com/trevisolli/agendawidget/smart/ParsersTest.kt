@@ -259,6 +259,18 @@ class BulletJournalTest {
         assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.DARK, com.trevisolli.agendawidget.data.AppTheme.SYSTEM.toWidgetTheme(true))
         assertEquals(com.trevisolli.agendawidget.data.WidgetTheme.LIGHT, com.trevisolli.agendawidget.data.AppTheme.SYSTEM.toWidgetTheme(false))
     }
+
+    @Test fun silentTriageLabelsResumePendenciasSemRuido() {
+        assertTrue(com.trevisolli.agendawidget.ui.silentTriageLabels(0, 0, 0).isEmpty())
+        assertEquals(
+            listOf("1 conta vencendo", "1 pendência de ontem", "1 sugestão para revisar"),
+            com.trevisolli.agendawidget.ui.silentTriageLabels(1, 1, 1),
+        )
+        assertEquals(
+            listOf("2 contas vencendo", "3 pendências anteriores", "4 sugestões para revisar"),
+            com.trevisolli.agendawidget.ui.silentTriageLabels(2, 3, 4),
+        )
+    }
 }
 
 class AiUsageTest {

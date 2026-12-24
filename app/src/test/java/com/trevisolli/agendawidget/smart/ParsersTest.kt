@@ -555,4 +555,41 @@ class FiltroContasEMemoriaGastosTest {
 
         assertNull(Bills.spendingAnswerOffline(all, "o que tenho amanhã?", today, zone))
     }
+
+    @Test fun origemDaContaExtraiLinkLimpoSnippetEGmailSearch() {
+        val links = """
+            Veja a imagem https://cdn.exemplo.com/logo.png
+            Cancelar inscrição: https://exemplo.com/unsubscribe?id=123
+            Redes: https://instagram.com/empresa
+            Baixe sua fatura: https://pagamentos.exemplo.com/fatura/segunda-via?token=abc.
+        """.trimIndent()
+        assertEquals(
+            "https://pagamentos.exemplo.com/fatura/segunda-via?token=abc",
+            Bills.extractSourceUrl(links),
+        )
+
+        val pix = "00020101021226580014br.gov.bcb.pix2536pix.exemplo.com/qr/v2/cobv/abc1234565204000053039865406642.805802BR5920CONDOMINIO ED AURORA6009SAO PAULO63048105"
+        val snippet = Bills.cleanSnippet("Olá,  segue   sua cobrança:\n\n\n$pix")!!
+        assertTrue(snippet.contains("[código Pix]"))
+        assertFalse(snippet.contains("0002010102"))
+
+        val gmailBill = Bills.Bill(
+            payee = "Mercado Pago",
+            value = "R$ 116,20",
+            due = null,
+            code = "",
+            kind = "payment",
+            origin = "Gmail",
+            senderAddress = "fatura@mercadopago.com",
+            sourceSubject = "Sua fatura fechou",
+        )
+        val searchUrl = Bills.gmailSearchUrl(gmailBill)!!
+        assertTrue(searchUrl.startsWith("https://mail.google.com/mail/u/0/#search/"))
+        assertTrue(searchUrl.contains("fatura%40mercadopago.com"))
+        assertEquals("Gmail · fatura@mercadopago.com", Bills.originSummary(gmailBill))
+
+        val waBill = gmailBill.copy(origin = "WhatsApp", senderAddress = null, sourceSubject = null)
+        assertNull(Bills.gmailSearchUrl(waBill))
+        assertEquals("WhatsApp · Mercado Pago", Bills.originSummary(waBill))
+    }
 }

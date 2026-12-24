@@ -1,11 +1,14 @@
 package com.trevisolli.agendawidget.smart
 
 import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
 import com.trevisolli.agendawidget.data.AtomicJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.math.BigDecimal
+import java.net.URLEncoder
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.time.Instant
@@ -43,6 +46,31 @@ object Bills {
         val dismissed: Boolean = false,
         /** Momento em que o usuário marcou como paga (para a memória de gastos). */
         val paidAt: Long? = null,
+        /** Canal de origem (ex.: "Gmail", "WhatsApp", "PDF compartilhado", "Print"). */
+        val origin: String? = null,
+        /** Endereço de e-mail real do remetente (quando veio por IMAP/e-mail). */
+        val senderAddress: String? = null,
+        /** Assunto do e-mail ou título do documento original. */
+        val sourceSubject: String? = null,
+        /** Trecho limpo da mensagem original para validar de onde veio a cobrança. */
+        val sourceSnippet: String? = null,
+        /** Link direto da fatura/boleto encontrado na mensagem ou HTML do e-mail. */
+        val sourceUrl: String? = null,
+        /** Nome do arquivo PDF salvo em filesDir/bill_docs/. */
+        val attachmentPath: String? = null,
+        /** Nome amigável do anexo PDF original. */
+        val attachmentName: String? = null,
+    )
+
+    /** Metadados de comprovação e PDF original passados durante a captura. */
+    data class OriginMeta(
+        val origin: String? = null,
+        val senderAddress: String? = null,
+        val sourceSubject: String? = null,
+        val sourceSnippet: String? = null,
+        val sourceUrl: String? = null,
+        val pdfBytes: ByteArray? = null,
+        val pdfName: String? = null,
     )
 
     private val ptBr = Locale("pt", "BR")
@@ -280,6 +308,13 @@ object Bills {
                     note = it.optString("note").ifBlank { null },
                     dismissed = it.optBoolean("dismissed", false),
                     paidAt = it.optLong("paidAt", 0L).takeIf { ts -> ts > 0L },
+                    origin = it.optString("origin").ifBlank { null },
+                    senderAddress = it.optString("senderAddress").ifBlank { null },
+                    sourceSubject = it.optString("sourceSubject").ifBlank { null },
+                    sourceSnippet = it.optString("sourceSnippet").ifBlank { null },
+                    sourceUrl = it.optString("sourceUrl").ifBlank { null },
+                    attachmentPath = it.optString("attachmentPath").ifBlank { null },
+                    attachmentName = it.optString("attachmentName").ifBlank { null },
                 )
             }.getOrNull()
         }
@@ -316,13 +351,134 @@ object Bills {
 
     data class Scan(val matched: Boolean, val fresh: List<Bill>)
 
+    private const val MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+    private val URL_REGEX = Regex("https://[^\\s<>\"'()\\]]+", RegexOption.IGNORE_CASE)
+    private val URL_NOISE = Regex(
+        "(?:unsubscribe|descadastr|optout|opt-out|tracking|open\\.gif|pixel|facebook\\.com|instagram\\.com|" +
+            "twitter\\.com|x\\.com/|linkedin\\.com|youtube\\.com|youtu\\.be|w3\\.org|schemas\\.|" +
+            "\\.(?:png|jpg|jpeg|gif|svg|css|ico|woff2?)(?:\\?|$))",
+        RegexOption.IGNORE_CASE,
+    )
+    private val URL_BILL_PRIORITY = Regex(
+        "(?:boleto|fatura|pagar|pagamento|pix|cobranca|cobran|invoice|bill|2via|segunda-via|\\.pdf(?:\\?|$))",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun docsDir(context: Context): File = File(context.filesDir, "bill_docs").apply { mkdirs() }
+
+    private fun saveAttachmentBytes(context: Context, billId: String, bytes: ByteArray): String? {
+        if (bytes.isEmpty() || bytes.size > MAX_ATTACHMENT_BYTES) return null
+        return runCatching {
+            val fileName = "${billId.replace(Regex("[^a-zA-Z0-9_-]"), "")}.pdf"
+            File(docsDir(context), fileName).writeBytes(bytes)
+            fileName
+        }.getOrNull()
+    }
+
+    private fun deleteUnusedAttachments(context: Context, remaining: List<Bill>) {
+        val dir = File(context.filesDir, "bill_docs")
+        if (!dir.exists()) return
+        val used = remaining.mapNotNull { it.attachmentPath }.toSet()
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name !in used) runCatching { f.delete() }
+        }
+    }
+
+    fun attachmentFile(context: Context, b: Bill): File? {
+        val name = b.attachmentPath?.takeIf { it.isNotBlank() } ?: return null
+        val safeName = File(name).name
+        val f = File(File(context.filesDir, "bill_docs"), safeName)
+        return f.takeIf { it.exists() && it.isFile }
+    }
+
+    fun openAttachment(context: Context, b: Bill): Boolean {
+        val file = attachmentFile(context, b) ?: return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/pdf")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun extractSourceUrl(text: String): String? {
+        val candidates = URL_REGEX.findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'') }
+            .filter { it.length in 12..600 && !URL_NOISE.containsMatchIn(it) }
+            .distinct()
+            .toList()
+        if (candidates.isEmpty()) return null
+        return candidates.firstOrNull { URL_BILL_PRIORITY.containsMatchIn(it) } ?: candidates.first()
+    }
+
+    internal fun cleanSnippet(text: String, maxChars: Int = 550): String? {
+        if (text.isBlank()) return null
+        val masked = PIX.replace(text, "[código Pix]")
+            .replace(Regex("[ \\t\\r]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        if (masked.length < 4) return null
+        return if (masked.length <= maxChars) masked else masked.take(maxChars - 1).trimEnd() + "…"
+    }
+
+    internal fun gmailSearchUrl(b: Bill): String? {
+        val isGmail = b.origin.equals("Gmail", ignoreCase = true) || b.senderAddress != null
+        if (!isGmail) return null
+        val parts = buildList {
+            b.senderAddress?.takeIf { it.isNotBlank() }?.let { add("from:$it") }
+            val term = b.sourceSubject?.takeIf { it.isNotBlank() } ?: b.payee.takeIf { it.isNotBlank() }
+            if (term != null) {
+                val cleaned = term.replace("\"", "").trim().take(60)
+                if (cleaned.isNotBlank()) add(if (' ' in cleaned) "\"$cleaned\"" else cleaned)
+            }
+        }
+        if (parts.isEmpty()) return null
+        val encoded = URLEncoder.encode(parts.joinToString(" "), "UTF-8")
+        return "https://mail.google.com/mail/u/0/#search/$encoded"
+    }
+
+    fun originSummary(b: Bill): String? {
+        val parts = buildList {
+            b.origin?.takeIf { it.isNotBlank() }?.let { add(it) }
+            val who = b.senderAddress?.takeIf { it.isNotBlank() }
+                ?: b.payee.takeIf { it.isNotBlank() && !it.equals(b.origin, ignoreCase = true) }
+            who?.let { add(it.take(40)) }
+        }
+        return parts.joinToString(" · ").ifBlank { null }
+    }
+
     /** Registra contas já validadas evitando duplicatas e sem reabrir contas pagas ou ignoradas. */
     @Synchronized
-    fun recordDetected(context: Context, detected: List<Bill>, receivedAt: Long, sourceId: String?): Scan {
+    fun recordDetected(
+        context: Context,
+        detected: List<Bill>,
+        receivedAt: Long,
+        sourceId: String?,
+        meta: OriginMeta? = null,
+    ): Scan {
         if (detected.isEmpty()) return Scan(false, emptyList())
         val current = stored(context)
-        val stamped = detected.map { it.copy(addedAt = receivedAt, sourceId = sourceId) }
-        val fresh = stamped.filter { bill -> current.none { sameBill(it, bill) } }
+        val stamped = detected.map { b ->
+            b.copy(
+                addedAt = receivedAt,
+                sourceId = sourceId,
+                origin = meta?.origin ?: b.origin,
+                senderAddress = meta?.senderAddress ?: b.senderAddress,
+                sourceSubject = meta?.sourceSubject ?: b.sourceSubject,
+                sourceSnippet = meta?.sourceSnippet ?: b.sourceSnippet,
+                sourceUrl = meta?.sourceUrl ?: b.sourceUrl,
+            )
+        }
+        val rawFresh = stamped.filter { bill -> current.none { sameBill(it, bill) } }
+        val fresh = if (rawFresh.isNotEmpty() && meta?.pdfBytes != null) {
+            val savedPath = saveAttachmentBytes(context, rawFresh.first().id, meta.pdfBytes)
+            val savedName = meta.pdfName?.takeIf { it.isNotBlank() }?.take(120) ?: "boleto.pdf"
+            rawFresh.mapIndexed { idx, b ->
+                if (idx == 0 && savedPath != null) b.copy(attachmentPath = savedPath, attachmentName = savedName) else b
+            }
+        } else rawFresh
         if (fresh.isNotEmpty()) save(context, current + fresh)
         return Scan(true, fresh)
     }
@@ -331,10 +487,11 @@ object Bills {
     fun scan(
         context: Context, text: String, payee: String, receivedAt: Long, sourceId: String?, allowTextRequest: Boolean,
         isEmail: Boolean = false, isBulk: Boolean = false, senderAddress: String? = null,
+        meta: OriginMeta? = null,
     ): Scan {
         val today = Instant.ofEpochMilli(receivedAt).atZone(ZoneId.systemDefault()).toLocalDate()
         val detected = find(text, payee, today, allowTextRequest, isEmail = isEmail, isBulk = isBulk, senderAddress = senderAddress)
-        return recordDetected(context, detected, receivedAt, sourceId)
+        return recordDetected(context, detected, receivedAt, sourceId, meta)
     }
 
     @Synchronized
@@ -350,6 +507,13 @@ object Bills {
                 beneficiary = bill.beneficiary ?: prior.beneficiary,
                 institution = bill.institution ?: prior.institution,
                 note = bill.note ?: prior.note,
+                origin = bill.origin ?: prior.origin,
+                senderAddress = bill.senderAddress ?: prior.senderAddress,
+                sourceSubject = bill.sourceSubject ?: prior.sourceSubject,
+                sourceSnippet = bill.sourceSnippet ?: prior.sourceSnippet,
+                sourceUrl = bill.sourceUrl ?: prior.sourceUrl,
+                attachmentPath = bill.attachmentPath ?: prior.attachmentPath,
+                attachmentName = bill.attachmentName ?: prior.attachmentName,
             )
         } else bill
         save(context, current.filterNot { it.id == prior?.id } + merged)
@@ -370,8 +534,10 @@ object Bills {
     fun dismiss(context: Context, id: String): Bill? {
         val current = stored(context)
         val target = current.firstOrNull { it.id == id } ?: return null
-        val updated = target.copy(dismissed = true, paid = false, paidAt = null)
-        save(context, current.map { if (it.id == id) updated else it })
+        val updated = target.copy(dismissed = true, paid = false, paidAt = null, attachmentPath = null, attachmentName = null)
+        val next = current.map { if (it.id == id) updated else it }
+        save(context, next)
+        deleteUnusedAttachments(context, next)
         return updated
     }
 
@@ -431,7 +597,9 @@ object Bills {
     /** Remove definitivamente um registro do histórico de gastos (ex.: marcado como pago por engano). */
     @Synchronized
     fun deleteFromHistory(context: Context, id: String) {
-        save(context, stored(context).filterNot { it.id == id })
+        val next = stored(context).filterNot { it.id == id }
+        save(context, next)
+        deleteUnusedAttachments(context, next)
     }
 
     @Synchronized
@@ -717,10 +885,18 @@ object Bills {
                         .put("institution", it.institution ?: "")
                         .put("note", it.note ?: "")
                         .put("dismissed", it.dismissed)
-                        .put("paidAt", it.paidAt ?: 0L),
+                        .put("paidAt", it.paidAt ?: 0L)
+                        .put("origin", it.origin ?: "")
+                        .put("senderAddress", it.senderAddress ?: "")
+                        .put("sourceSubject", it.sourceSubject ?: "")
+                        .put("sourceSnippet", it.sourceSnippet ?: "")
+                        .put("sourceUrl", it.sourceUrl ?: "")
+                        .put("attachmentPath", it.attachmentPath ?: "")
+                        .put("attachmentName", it.attachmentName ?: ""),
                 )
             }
         }.toString()
         AtomicJson.writeText(file(context), data)
+        deleteUnusedAttachments(context, pruned)
     }
 }

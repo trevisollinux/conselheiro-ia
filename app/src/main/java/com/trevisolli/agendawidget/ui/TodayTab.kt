@@ -132,6 +132,7 @@ internal fun TodayTab(
     var billsExpanded by remember(bills.size, hasUrgentBill) { mutableStateOf(bills.size <= 2 || hasUrgentBill) }
     var parcelsExpanded by remember { mutableStateOf(false) }
     var suggestionsExpanded by remember { mutableStateOf(false) }
+    var inspectingBill by remember { mutableStateOf<Bills.Bill?>(null) }
 
     Column(
         modifier = Modifier
@@ -258,9 +259,17 @@ internal fun TodayTab(
                 sorted.forEachIndexed { idx, b ->
                     if (idx > 0) SubtleDivider()
                     val urgent = b.due != null && b.due.isBefore(today.plusDays(1))
+                    val hasPdf = remember(b.id, b.attachmentPath) { Bills.attachmentFile(context, b) != null }
+                    val originLine = remember(b.id, b.origin, b.senderAddress, b.payee, hasPdf) {
+                        buildList {
+                            Bills.originSummary(b)?.let { add(it) }
+                            if (hasPdf) add("PDF salvo")
+                        }.joinToString(" · ").ifBlank { null }
+                    }
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .clickable { inspectingBill = b }
                             .background(
                                 if (urgent) MaterialTheme.colorScheme.error.copy(alpha = 0.06f)
                                 else Color.Transparent,
@@ -286,6 +295,14 @@ internal fun TodayTab(
                                 Text(Bills.displayName(b), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Bills.subtitle(b)?.let {
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                originLine?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                             b.value?.let {
@@ -313,6 +330,22 @@ internal fun TodayTab(
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                     ) { Text(action.label) }
                                 }
+                            }
+                            if (hasPdf) {
+                                TextButton(onClick = {
+                                    if (!Bills.openAttachment(context, b)) {
+                                        Toast.makeText(context, "Nenhum leitor de PDF encontrado.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) {
+                                    Icon(painterResource(R.drawable.ic_journal), contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("PDF")
+                                }
+                            }
+                            TextButton(onClick = { inspectingBill = b }) {
+                                Icon(painterResource(R.drawable.ic_link), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Origem")
                             }
                             TextButton(onClick = {
                                 context.startActivity(
@@ -513,6 +546,30 @@ internal fun TodayTab(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp),
+        )
+    }
+
+    inspectingBill?.let { b ->
+        BillOriginSheet(
+            bill = b,
+            onDismiss = { inspectingBill = null },
+            onMarkPaid = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                Bills.markPaid(context, b.id)
+                Toast.makeText(
+                    context,
+                    "Salvo na memória de gastos: ${Bills.displayName(b)}" + (b.value?.let { " ($it)" } ?: ""),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                inspectingBill = null
+                onListsChanged(false)
+            },
+            onIgnore = {
+                Bills.dismiss(context, b.id)
+                Toast.makeText(context, "Conta ignorada", Toast.LENGTH_SHORT).show()
+                inspectingBill = null
+                onListsChanged(false)
+            },
         )
     }
 }

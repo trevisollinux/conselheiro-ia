@@ -292,7 +292,14 @@ class ConfirmActivity : ComponentActivity() {
                     Toast.makeText(this@ConfirmActivity, "📦 Rastreio $it guardado em Encomendas", Toast.LENGTH_LONG).show()
                 }
                 val scan = withContext(Dispatchers.IO) {
-                    Bills.scan(this@ConfirmActivity, shared, origin, System.currentTimeMillis(), null, allowTextRequest = true)
+                    Bills.scan(
+                        this@ConfirmActivity, shared, origin, System.currentTimeMillis(), null, allowTextRequest = true,
+                        meta = Bills.OriginMeta(
+                            origin = origin,
+                            sourceSnippet = Bills.cleanSnippet(shared),
+                            sourceUrl = Bills.extractSourceUrl(shared),
+                        ),
+                    )
                 }
                 val found = scan.fresh.firstOrNull() ?: Bills.find(shared, origin).firstOrNull()
                 if (found != null) {
@@ -309,7 +316,24 @@ class ConfirmActivity : ComponentActivity() {
                 busy = true
                 status = "Lendo PDF e procurando QR Code Pix / boleto…"
                 try {
-                    val extracted = withContext(Dispatchers.IO) { PdfBillReader.extractFromUri(this@ConfirmActivity, pdf) }
+                    val (pdfBytes, extracted) = withContext(Dispatchers.IO) {
+                        val bytes = contentResolver.openInputStream(pdf)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(32 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > PdfBillReader.MAX_PDF_BYTES) return@use null
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        }
+                        val ext = if (bytes != null) PdfBillReader.extractFromBytes(this@ConfirmActivity, bytes)
+                        else PdfBillReader.extractFromUri(this@ConfirmActivity, pdf)
+                        bytes to ext
+                    }
                     if (extracted == null || extracted.combinedForScan().isBlank()) {
                         status = "Não consegui ler texto ou QR Code nesse PDF."
                     } else {
@@ -320,7 +344,17 @@ class ConfirmActivity : ComponentActivity() {
                         }
                         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() } ?: origin
                         val scan = withContext(Dispatchers.IO) {
-                            Bills.scan(this@ConfirmActivity, combined, subject, System.currentTimeMillis(), null, allowTextRequest = true)
+                            Bills.scan(
+                                this@ConfirmActivity, combined, subject, System.currentTimeMillis(), null, allowTextRequest = true,
+                                meta = Bills.OriginMeta(
+                                    origin = origin,
+                                    sourceSubject = subject.take(180),
+                                    sourceSnippet = Bills.cleanSnippet(extracted.text),
+                                    sourceUrl = Bills.extractSourceUrl(extracted.text),
+                                    pdfBytes = pdfBytes,
+                                    pdfName = if (subject.endsWith(".pdf", ignoreCase = true)) subject else "$subject.pdf",
+                                ),
+                            )
                         }
                         val found = scan.fresh.firstOrNull() ?: Bills.find(combined, subject).firstOrNull()
                         if (found != null) {
@@ -369,7 +403,14 @@ class ConfirmActivity : ComponentActivity() {
                         Toast.makeText(this@ConfirmActivity, "📦 Rastreio $it guardado em Encomendas", Toast.LENGTH_LONG).show()
                     }
                     val scan = withContext(Dispatchers.IO) {
-                        Bills.scan(this@ConfirmActivity, combined, origin, System.currentTimeMillis(), null, allowTextRequest = true)
+                        Bills.scan(
+                            this@ConfirmActivity, combined, origin, System.currentTimeMillis(), null, allowTextRequest = true,
+                            meta = Bills.OriginMeta(
+                                origin = origin,
+                                sourceSnippet = Bills.cleanSnippet(ocr),
+                                sourceUrl = Bills.extractSourceUrl(ocr),
+                            ),
+                        )
                     }
                     val foundBill = scan.fresh.firstOrNull() ?: Bills.find(combined, origin).firstOrNull()
                     if (foundBill != null) {

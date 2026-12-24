@@ -34,6 +34,13 @@ object MailSource {
     private const val MAX_PART_TEXT_BYTES = 512 * 1024
     private const val MAX_MIME_DEPTH = 8
     private val STRIP_NON_TEXT_HTML = Regex("(?is)<(style|script|head)\\b[^>]*>.*?</\\1>")
+    private val HTML_HREF = Regex("href\\s*=\\s*[\"'](https://[^\"'\\s]+)[\"']", RegexOption.IGNORE_CASE)
+
+    private data class PdfAttachments(
+        val text: String,
+        val firstBytes: ByteArray? = null,
+        val firstName: String? = null,
+    )
 
     fun save(context: Context, address: String, password: String) {
         synchronized(accountLock) {
@@ -293,7 +300,10 @@ object MailSource {
                                 }.getOrDefault(false)
                                 val subject = message.subject.orEmpty().trim()
                                 val msgText = text(message).trim()
-                                val pdfText = pdfAttachmentsText(context, message, subject, msgText).trim()
+                                val htmlLinks = extractHtmlLinks(message).joinToString("\n")
+                                val sourceUrl = Bills.extractSourceUrl(if (htmlLinks.isBlank()) msgText else "$htmlLinks\n$msgText")
+                                val pdfData = readPdfAttachments(context, message, subject, msgText)
+                                val pdfText = pdfData.text.trim()
                                 // Reserva espaço garantido para o texto/QR do PDF (nunca deixar HTML longo cortar o BolePix).
                                 val body = listOf(subject.take(500), pdfText.take(6_000), msgText.take(10_000))
                                     .filter { it.isNotBlank() }
@@ -306,6 +316,10 @@ object MailSource {
                                         context, origin(account), sender, body,
                                         isEmail = true, sourceId = sourceId, receivedAt = receivedAt,
                                         senderAddress = senderAddress, isBulkHeader = isBulkHeader,
+                                        sourceSubject = subject.take(180).ifBlank { null },
+                                        sourceUrl = sourceUrl,
+                                        pdfBytes = pdfData.firstBytes,
+                                        pdfName = pdfData.firstName,
                                     )
                                 } else {
                                     NotifLog.add(context, origin(account), "", "e-mail sem texto legível")
@@ -413,13 +427,47 @@ object MailSource {
         }.getOrDefault("")
     }
 
-    /** Lê até 2 anexos PDF pequenos para extrair boletos e QR Codes Pix (BolePix) que vêm fora do corpo do e-mail. */
-    private fun pdfAttachmentsText(context: Context, part: Part, subject: String, bodyText: String): String {
-        if (BillDetails.isSellerOrIncomingOnly("$subject\n$bodyText")) return ""
+    private fun extractHtmlLinks(part: Part, depth: Int = 0, out: MutableList<String> = mutableListOf()): List<String> {
+        if (depth > MAX_MIME_DEPTH || out.size >= 20) return out
+        val isAttachment = runCatching {
+            part.disposition.equals(Part.ATTACHMENT, ignoreCase = true) || part.fileName != null
+        }.getOrDefault(false)
+        if (isAttachment) return out
+        runCatching {
+            when {
+                part.isMimeType("text/html") -> {
+                    val raw = STRIP_NON_TEXT_HTML.replace(readPartTextBounded(part), " ")
+                    HTML_HREF.findAll(raw).forEach { m ->
+                        if (out.size >= 20) return@forEach
+                        val url = Html.fromHtml(m.groupValues[1], Html.FROM_HTML_MODE_LEGACY).toString().trim()
+                        if (url.startsWith("https://", ignoreCase = true) && url !in out) out += url
+                    }
+                }
+                part.isMimeType("message/rfc822") -> {
+                    (part.content as? Part)?.let { extractHtmlLinks(it, depth + 1, out) }
+                }
+                part.isMimeType("multipart/*") -> {
+                    val mp = part.content as? Multipart ?: return@runCatching
+                    for (i in 0 until mp.count) {
+                        val child = runCatching { mp.getBodyPart(i) }.getOrNull() ?: continue
+                        extractHtmlLinks(child, depth + 1, out)
+                        if (out.size >= 20) break
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** Lê até 2 anexos PDF pequenos para extrair boletos e QR Codes Pix (BolePix), preservando o primeiro PDF original. */
+    private fun readPdfAttachments(context: Context, part: Part, subject: String, bodyText: String): PdfAttachments {
+        if (BillDetails.isSellerOrIncomingOnly("$subject\n$bodyText")) return PdfAttachments("")
         val pdfParts = mutableListOf<Part>()
         collectPdfParts(part, pdfParts)
-        if (pdfParts.isEmpty()) return ""
-        return pdfParts.take(2).mapNotNull { pdf ->
+        if (pdfParts.isEmpty()) return PdfAttachments("")
+        var firstBytes: ByteArray? = null
+        var firstName: String? = null
+        val texts = pdfParts.take(2).mapNotNull { pdf ->
             runCatching {
                 if (pdf.size > 11_000_000) return@runCatching null
                 val bytes = pdf.inputStream.use { input ->
@@ -435,9 +483,15 @@ object MailSource {
                     }
                     out.toByteArray()
                 } ?: return@runCatching null
-                PdfBillReader.extractFromBytes(context, bytes)?.combinedForScan()?.takeIf { it.isNotBlank() }
+                val extracted = PdfBillReader.extractFromBytes(context, bytes)?.combinedForScan()?.takeIf { it.isNotBlank() }
+                if (extracted != null && firstBytes == null) {
+                    firstBytes = bytes
+                    firstName = decodedFileName(pdf).ifBlank { "boleto.pdf" }
+                }
+                extracted
             }.getOrNull()
-        }.joinToString("\n")
+        }
+        return PdfAttachments(texts.joinToString("\n"), firstBytes, firstName)
     }
 
     private fun decodedFileName(part: Part): String = runCatching {

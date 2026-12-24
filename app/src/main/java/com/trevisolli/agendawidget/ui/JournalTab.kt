@@ -72,7 +72,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 private enum class JournalView(val label: String) {
-    TODAY("Hoje"),
+    DAILY("Diário"),
     WEEK("Semana"),
     FUTURE("Futuro"),
     NOTES("Notas"),
@@ -103,7 +103,7 @@ fun JournalTab(
     val hhmm = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val doneIds = doneNow.mapNotNull { it.taskId }.toSet()
 
-    var view by remember { mutableStateOf(JournalView.TODAY) }
+    var view by remember { mutableStateOf(JournalView.DAILY) }
 
     fun dayTitle(d: LocalDate): String = when (d) {
         today -> "Hoje"
@@ -187,7 +187,7 @@ fun JournalTab(
         }
 
         when (view) {
-            JournalView.TODAY -> {
+            JournalView.DAILY -> {
                 val overdueBullet = entries.filter { it.symbol == BulletSymbol.TASK && it.date != null && it.date.isBefore(today) }
                 if (overdueBullet.isNotEmpty()) {
                     item {
@@ -263,57 +263,32 @@ fun JournalTab(
                 val todayBullet = entries.filter { it.date == today }.sortedWith(
                     compareBy<BulletJournal.Entry>({ it.isClosed }, { !it.priority }, { it.reminderTime ?: LocalTime.MAX }, { it.createdAt }),
                 )
-                val todayAgenda = agendaItems.filter {
-                    it.overdue || Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() == today
-                }
 
-                if (todayBullet.isEmpty() && todayAgenda.isEmpty()) {
+                if (todayBullet.isEmpty() && overdueBullet.isEmpty()) {
                     item {
                         EmptyJournalCard(
                             iconRes = R.drawable.ic_journal,
-                            title = "Tudo tranquilo por hoje",
-                            subtitle = "Toque em + para anotar uma tarefa, evento, nota ou criar um aviso.",
+                            title = "Página em branco",
+                            subtitle = "Use o botão + para anotar tarefas, notas, ideias ou criar um aviso rápido.",
                             actionLabel = "Anotar algo",
                             onAction = onOpenCapture,
                         )
                     }
-                } else {
-                    if (todayBullet.isNotEmpty()) {
-                        item {
-                            SectionLabel("Caderno hoje")
-                        }
-                        item {
-                            GroupedSurfaceCard {
-                                todayBullet.forEachIndexed { idx, e ->
-                                    if (idx > 0) SubtleDivider()
-                                    SwipeableBulletRow(
-                                        entry = e,
-                                        hhmm = hhmm,
-                                        onToggleDone = { toggleBulletWithUndo(e) },
-                                        onMigrateTomorrow = { migrateTomorrowWithUndo(e) },
-                                        onClick = { onEditEntry(e) },
-                                    )
-                                }
-                            }
-                        }
+                } else if (todayBullet.isNotEmpty()) {
+                    item {
+                        SectionLabel("Registro de hoje")
                     }
-                    if (todayAgenda.isNotEmpty()) {
-                        item {
-                            SectionLabel("Agenda e Todoist")
-                        }
-                        item {
-                            GroupedSurfaceCard {
-                                todayAgenda.forEachIndexed { idx, item ->
-                                    if (idx > 0) SubtleDivider()
-                                    GroupedAgendaRow(
-                                        item = item,
-                                        zone = zone,
-                                        hhmm = hhmm,
-                                        toggling = toggling,
-                                        onToggle = onToggleTask,
-                                        onOpen = onOpenItem,
-                                    )
-                                }
+                    item {
+                        GroupedSurfaceCard {
+                            todayBullet.forEachIndexed { idx, e ->
+                                if (idx > 0) SubtleDivider()
+                                SwipeableBulletRow(
+                                    entry = e,
+                                    hhmm = hhmm,
+                                    onToggleDone = { toggleBulletWithUndo(e) },
+                                    onMigrateTomorrow = { migrateTomorrowWithUndo(e) },
+                                    onClick = { onEditEntry(e) },
+                                )
                             }
                         }
                     }

@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = System.getenv("STICKER_VERSION_CODE")?.toIntOrNull() ?: 18
-        versionName = "1.10"
+        versionName = "1.11"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -85,4 +85,7 @@ dependencies {
     // Recorte automático do fundo, no próprio celular (sem internet, sem custo).
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+
+    // Avaliação da Play Store sem sair do app.
+    implementation("com.google.android.play:review:2.0.2")
 }

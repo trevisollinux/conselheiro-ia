@@ -16,13 +16,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.trevisolli.conselheirosticker.data.PackStore
 import com.trevisolli.conselheirosticker.editor.EditorScreen
 import com.trevisolli.conselheirosticker.editor.EditorSource
 import com.trevisolli.conselheirosticker.editor.Fonts
+import com.trevisolli.conselheirosticker.review.InAppReview
 import com.trevisolli.conselheirosticker.ui.PackListScreen
 import com.trevisolli.conselheirosticker.ui.PackScreen
 import com.trevisolli.conselheirosticker.ui.StickerTheme
+import kotlinx.coroutines.launch
 
 private sealed interface Screen {
     data object Packs : Screen
@@ -105,7 +108,14 @@ class MainActivity : ComponentActivity() {
                         source = s.source,
                         store = store,
                         fonts = fonts,
-                        onDone = { screen = Screen.OnePack(s.packId); refresh++ },
+                        onDone = { saved ->
+                            screen = Screen.OnePack(s.packId)
+                            refresh++
+                            // Só ao criar: editar uma figurinha pronta não pede avaliação.
+                            if (saved && s.source !is EditorSource.Existing) {
+                                lifecycleScope.launch { InAppReview.askOnce(this@MainActivity) }
+                            }
+                        },
                     )
                 }
             }
